@@ -1,9 +1,10 @@
-import { getAccessToken } from './auth';
+import { getAccessToken, markTokenExpired } from './auth';
 import type { DriveFolder, DriveVideo } from '../types';
 
 async function authed(path: string, init: RequestInit = {}) {
   const token = getAccessToken();
   if (!token) {
+    markTokenExpired('Sessão expirada ou não conectada ao Google Drive.');
     throw new Error('Sessão expirada ou não conectada ao Google Drive.');
   }
 
@@ -15,6 +16,10 @@ async function authed(path: string, init: RequestInit = {}) {
       'Content-Type': 'application/json',
     },
   });
+
+  if (res.status === 401) {
+    markTokenExpired('Sessão rejeitada pelo servidor (Token expirado ou inválido).');
+  }
 
   return res;
 }

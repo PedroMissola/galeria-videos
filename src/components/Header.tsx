@@ -1,6 +1,18 @@
 import React from 'react';
 import { AppUser } from '../services/auth';
-import { Film, RefreshCw, FolderSearch, LogOut, HardDrive, Video, Database, KeyRound, Radio, LayoutGrid } from 'lucide-react';
+import {
+  Film,
+  RefreshCw,
+  FolderSearch,
+  LogOut,
+  HardDrive,
+  Video,
+  Database,
+  KeyRound,
+  Radio,
+  LayoutGrid,
+  Menu,
+} from 'lucide-react';
 import { DriveFolder } from '../types';
 
 interface HeaderProps {
@@ -19,6 +31,8 @@ interface HeaderProps {
   activeTab?: 'gallery' | 'ndi-studio';
   onTabChange?: (tab: 'gallery' | 'ndi-studio') => void;
   ndiPlaylistCount?: number;
+  isSidebarOpen?: boolean;
+  onToggleSidebar?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -37,24 +51,39 @@ export const Header: React.FC<HeaderProps> = ({
   activeTab = 'gallery',
   onTabChange,
   ndiPlaylistCount = 0,
+  isSidebarOpen,
+  onToggleSidebar,
 }) => {
   return (
-    <header className="sticky top-0 z-30 bg-zinc-950/80 backdrop-blur-md border-b border-zinc-800/80 px-4 md:px-8 py-3.5 transition-all">
-      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
+    <header className="sticky top-0 z-30 bg-zinc-950/80 backdrop-blur-md border-b border-zinc-800/80 px-3 sm:px-4 md:px-8 py-2.5 sm:py-3 transition-all">
+      <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
         {/* Brand & Navigation Tabs */}
-        <div className="flex items-center gap-4 w-full md:w-auto justify-between md:justify-start">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+          {/* Hamburger toggle button for sidebar */}
+          {onToggleSidebar && (
+            <button
+              onClick={onToggleSidebar}
+              type="button"
+              aria-label={isSidebarOpen ? 'Fechar menu lateral' : 'Abrir menu lateral'}
+              title="Menu lateral"
+              className="cursor-pointer p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white transition-colors shrink-0"
+            >
+              <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
+          )}
+
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
               <Film className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-zinc-100 tracking-tight text-sm">GALERIA</span>
-                <span className="text-xs px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 font-mono font-medium border border-blue-500/20">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <span className="font-semibold text-zinc-100 tracking-tight text-xs sm:text-sm">GALERIA</span>
+                <span className="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 font-mono font-medium border border-blue-500/20 truncate max-w-[100px] sm:max-w-[160px] md:max-w-[220px]">
                   {currentFolder ? currentFolder.name : 'FUNDOS'}
                 </span>
               </div>
-              <p className="text-[11px] text-zinc-400">
+              <p className="text-[10px] sm:text-[11px] text-zinc-400 truncate max-w-[120px] sm:max-w-[200px] hidden xs:block">
                 {currentFolder ? currentFolder.path : 'Google Drive'}
               </p>
             </div>
@@ -62,7 +91,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Navigation View Switcher (Galeria vs Playout NDI) */}
           {onTabChange && (
-            <div className="flex items-center bg-zinc-900/90 border border-zinc-800 p-1 rounded-xl">
+            <div className="hidden md:flex items-center bg-zinc-900/90 border border-zinc-800 p-1 rounded-xl shrink-0">
               <button
                 onClick={() => onTabChange('gallery')}
                 className={`cursor-pointer px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all ${
@@ -99,29 +128,10 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </div>
           )}
-
-          {/* Mobile folder actions */}
-          <div className="flex md:hidden items-center gap-2">
-            <button
-              onClick={onRefresh}
-              disabled={isScanning}
-              title="Recarregar vídeos"
-              className="cursor-pointer p-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white"
-            >
-              <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin text-blue-400' : ''}`} />
-            </button>
-            <button
-              onClick={onOpenFolderPicker}
-              title="Trocar pasta"
-              className="cursor-pointer p-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white"
-            >
-              <FolderSearch className="w-4 h-4" />
-            </button>
-          </div>
         </div>
 
-        {/* Stats & Cache counter */}
-        <div className="hidden lg:flex items-center gap-4 text-xs text-zinc-400 px-4 py-1.5 rounded-full bg-zinc-900/60 border border-zinc-800">
+        {/* Stats & Cache counter (Large screens) */}
+        <div className="hidden xl:flex items-center gap-4 text-xs text-zinc-400 px-4 py-1.5 rounded-full bg-zinc-900/60 border border-zinc-800 shrink-0">
           <div className="flex items-center gap-1.5">
             <Video className="w-3.5 h-3.5 text-blue-400" />
             <span>
@@ -145,16 +155,16 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Action Controls & User menu */}
-        <div className="flex items-center gap-2.5 w-full md:w-auto justify-end">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 justify-end">
           {/* Reconnect token button if in cache-only mode */}
           {!hasLiveToken && onConnectToken && (
             <button
               onClick={onConnectToken}
               title="Conectar com o Google Drive para downloads diretos e sincronização em tempo real"
-              className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-medium transition-colors"
+              className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold transition-colors shadow-sm shadow-amber-500/10"
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Conectar API</span>
+              <KeyRound className="w-3.5 h-3.5 animate-pulse" />
+              <span>Reconectar Google</span>
             </button>
           )}
 

@@ -204,6 +204,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             allow="autoplay; fullscreen"
             className="w-full h-full min-h-[360px] sm:min-h-[460px] md:min-h-[520px] border-0"
           />
+
+          {/* Fallback notice for Google Drive CSP restrictions */}
+          <div className="absolute bottom-3 left-4 right-4 pointer-events-none flex justify-center z-10">
+            <div className="bg-zinc-950/85 backdrop-blur-md text-[11px] text-zinc-400 px-3 py-1.5 rounded-full border border-zinc-800 shadow-lg pointer-events-auto flex items-center gap-2">
+              <span>Se o player for restrito pelo Google:</span>
+              <a
+                href={video.webViewLink || `https://drive.google.com/file/d/${video.id}/view`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-400 hover:text-blue-300 underline font-medium inline-flex items-center gap-1"
+              >
+                <span>Assistir no Drive</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
         </div>
 
         {/* Footer Info & Actions */}

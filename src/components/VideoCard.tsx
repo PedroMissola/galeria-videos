@@ -28,39 +28,19 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [thumbError, setThumbError] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
-  const [showVideoPreview, setShowVideoPreview] = useState(false);
   const [isCardDownloading, setIsCardDownloading] = useState(false);
-
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const optimizedThumb = !thumbError
     ? getOptimizedThumbnail(video.thumbnailLink, density === 'large' ? 1200 : 700)
     : null;
 
-  // Debounced hover detection to avoid loading previews while rapidly scrolling
   const handleMouseEnter = () => {
     setIsHovered(true);
-    hoverTimerRef.current = setTimeout(() => {
-      setShowVideoPreview(true);
-    }, 320);
   };
 
   const handleMouseLeave = () => {
     setIsHovered(false);
-    setShowVideoPreview(false);
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
   };
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-      }
-    };
-  }, []);
 
   const handleCopyLink = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -144,7 +124,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             loading="lazy"
             decoding="async"
             className={`w-full h-full object-cover transition-all duration-300 ${
-              !imageLoaded ? 'opacity-0' : showVideoPreview ? 'opacity-0 scale-105' : 'opacity-100 group-hover:scale-105'
+              !imageLoaded ? 'opacity-0' : 'opacity-100 group-hover:scale-105'
             }`}
           />
         ) : (
@@ -154,49 +134,25 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </div>
         )}
 
-        {/* Live Hover Video Preview Player */}
-        {showVideoPreview && (
-          <div className="absolute inset-0 w-full h-full bg-black flex items-center justify-center overflow-hidden animate-in fade-in duration-300">
-            <iframe
-              src={`https://drive.google.com/file/d/${video.id}/preview`}
-              title={`Pré-visualização de ${video.name}`}
-              className="w-full h-full pointer-events-none scale-105"
-              allow="autoplay; fullscreen"
-            />
-          </div>
-        )}
-
-        {/* Hover preview badge */}
-        {showVideoPreview && (
-          <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-blue-600/90 backdrop-blur-md text-[10px] font-medium text-white flex items-center gap-1 shadow-md z-20 animate-in fade-in duration-150">
-            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-            <span>Pré-visualização</span>
-          </div>
-        )}
-
         {/* Favorite button on thumbnail */}
-        {!showVideoPreview && (
-          <button
-            onClick={(e) => onToggleFavorite(video.id, e)}
-            className={`cursor-pointer absolute top-2.5 right-2.5 z-20 p-1.5 rounded-lg backdrop-blur-md transition-all ${
-              isFavorite
-                ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/30 opacity-100'
-                : 'bg-black/60 text-zinc-300 hover:text-amber-300 hover:bg-black/80 opacity-0 group-hover:opacity-100'
-            }`}
-            title={isFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
-          >
-            <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
-          </button>
-        )}
+        <button
+          onClick={(e) => onToggleFavorite(video.id, e)}
+          className={`cursor-pointer absolute top-2.5 right-2.5 z-20 p-1.5 rounded-lg backdrop-blur-md transition-all ${
+            isFavorite
+              ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/30 opacity-100'
+              : 'bg-black/60 text-zinc-300 hover:text-amber-300 hover:bg-black/80 opacity-0 group-hover:opacity-100'
+          }`}
+          title={isFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+        >
+          <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+        </button>
 
-        {/* Default hover play button overlay when not in preview */}
-        {!showVideoPreview && (
-          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]">
-            <div className="w-12 h-12 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-lg shadow-black/50 transform group-hover:scale-110 transition-transform">
-              <Play className="w-5 h-5 fill-current ml-0.5" />
-            </div>
+        {/* Default hover play button overlay */}
+        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]">
+          <div className="w-12 h-12 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-lg shadow-black/50 transform group-hover:scale-110 transition-transform">
+            <Play className="w-5 h-5 fill-current ml-0.5" />
           </div>
-        )}
+        </div>
 
         {/* Top badges: Format / Resolution & Aspect Ratio */}
         <div className="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5 z-10 pointer-events-none">
@@ -212,8 +168,21 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           )}
         </div>
 
-        {/* Duration badge bottom right (hidden when video preview is active) */}
-        {!showVideoPreview && video.durationSeconds > 0 && (
+        {/* Quick favorite button top right (always visible on touch / mobile) */}
+        <button
+          onClick={(e) => onToggleFavorite(video.id, e)}
+          title={isFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+          className={`cursor-pointer absolute top-2.5 right-2.5 p-1.5 rounded-lg backdrop-blur-md z-10 transition-all ${
+            isFavorite
+              ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/30'
+              : 'bg-black/60 text-white/80 hover:text-white hover:bg-black/80 opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
+          }`}
+        >
+          <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+        </button>
+
+        {/* Duration badge bottom right */}
+        {video.durationSeconds > 0 && (
           <div className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[11px] font-mono text-zinc-200 flex items-center gap-1 border border-white/10 pointer-events-none">
             <Clock className="w-3 h-3 text-zinc-400" />
             <span>{video.durationFormatted}</span>

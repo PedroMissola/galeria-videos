@@ -177,6 +177,14 @@ router.get('/:channel/media', async (req, res) => {
         channel,
         videoId: row.video_id,
       });
+
+      // If Google Drive rejects the token with 401 Unauthorized, invalidate the stored token immediately
+      if (driveRes.status === 401) {
+        try {
+          db.prepare('UPDATE live_channels SET access_token_expires_at = 0 WHERE channel = ?').run(channel);
+        } catch {}
+      }
+
       return res.status(driveRes.status).end();
     }
 

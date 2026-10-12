@@ -16,6 +16,7 @@ import {
 import type { DriveFolder, DriveVideo, ResolutionCategory, SortOption } from './types';
 import { LoginView } from './components/LoginView';
 import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
 import { FilterBar, type GroupByOption } from './components/FilterBar';
 import { VideoCard } from './components/VideoCard';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
@@ -34,12 +35,23 @@ import {
   ChevronDown,
   ChevronUp,
   Radio,
+  AlertTriangle,
+  KeyRound,
 } from 'lucide-react';
 
 export default function App() {
   // 1. Auth Hook (GIS puro com sub)
-  const { user, accessToken, isChecking: isAuthChecking, isLoggingIn, error: authError, signIn: handleSignIn, signOut: handleLogout } =
-    useAuth();
+  const {
+    user,
+    accessToken,
+    isChecking: isAuthChecking,
+    isLoggingIn,
+    error: authError,
+    isTokenExpired,
+    expiredReason,
+    signIn: handleSignIn,
+    signOut: handleLogout,
+  } = useAuth();
 
   // 2. Data & Persistence Hooks (SQLite Backend)
   const {
@@ -76,6 +88,12 @@ export default function App() {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [showOnlyFavorites, setShowOnlyFavorites] = useState(false);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 1280;
+    }
+    return false;
+  });
 
   // Pagination state (default: 20 per page)
   const [currentPage, setCurrentPage] = useState(1);
@@ -365,17 +383,17 @@ export default function App() {
   const gridClasses = useMemo(() => {
     switch (gridDensity) {
       case 'compact':
-        return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3';
+        return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-3';
       case 'large':
-        return 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6';
+        return 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6';
       case 'normal':
       default:
-        return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4';
+        return 'grid-cols-1 min-[480px]:grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4';
     }
   }, [gridDensity]);
 
-  // If user is not authenticated and has no cached videos, show Login view
-  if (!user && videos.length === 0) {
+  // If user is not authenticated at all, show Login view
+  if (!user) {
     if (isAuthChecking || isHydrating) {
       return (
         <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center text-zinc-400 gap-3">
@@ -412,23 +430,93 @@ export default function App() {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         ndiPlaylistCount={ndiPlaylist.length}
+        isSidebarOpen={isSidebarOpen}
+        onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
       />
 
-      {/* View Switcher: OBS Live Studio vs Main Gallery */}
-      {activeTab === 'ndi-studio' ? (
-        <LiveStudio
-          playlist={ndiPlaylist}
-          onUpdatePlaylist={setNdiPlaylist}
-          groups={videoGroups}
-          allVideos={videos}
-          favorites={favorites}
-          accessToken={accessToken}
-          onBackToGallery={() => setActiveTab('gallery')}
+      {/* Session Expired / Reconnect Banner */}
+      {isTokenExpired && (
+        <div className="bg-gradient-to-r from-amber-950/95 via-yellow-950/90 to-amber-950/95 border-b border-amber-500/50 px-4 md:px-8 py-3 text-xs text-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sticky top-[57px] z-20 backdrop-blur-md shadow-xl animate-in slide-in-from-top-2">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/30">
+              <AlertTriangle className="w-4 h-4 animate-pulse" />
+            </div>
+            <div>
+              <p className="font-semibold text-amber-100 text-sm">
+                Sessão do Google Drive expirada
+              </p>
+              <p className="text-amber-300/80 text-[11px] mt-0.5">
+                {expiredReason || 'Seus vídeos em cache continuam salvos, mas a transmissão no OBS, sincronização e novos downloads exigem reconectar o Google Drive.'}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handleSignIn}
+            disabled={isLoggingIn}
+            className="cursor-pointer shrink-0 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors shadow-md shadow-amber-500/20 disabled:opacity-60"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{isLoggingIn ? 'Reconectando...' : 'Reconectar Google Drive'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Main Flex Workspace (Sidebar + Content View) */}
+      <div className="flex-1 flex w-full min-w-0">
+        <Sidebar
+          isOpen={isSidebarOpen}
+          onClose={() => setIsSidebarOpen(false)}
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          ndiPlaylistCount={ndiPlaylist.length}
+          currentFolder={currentRootFolder}
+          onOpenFolderPicker={() => setIsFolderPickerOpen(true)}
+          folders={subfolders}
+          selectedFolderId={selectedFolderId}
+          onSelectFolder={setSelectedFolderId}
+          selectedResolution={selectedResolution}
+          onSelectResolution={setSelectedResolution}
+          resolutionCounts={resolutionCounts}
+          showOnlyFavorites={showOnlyFavorites}
+          onToggleFavorites={() => setShowOnlyFavorites((prev) => !prev)}
+          favoritesCount={favorites.size}
+          groupBy={groupBy}
+          onGroupByChange={setGroupBy}
+          sortBy={sortBy}
+          onSortChange={setSortBy}
+          gridDensity={gridDensity}
+          onGridDensityChange={handleGridDensityChange}
+          topTags={topTags}
+          selectedTag={selectedTag}
+          onSelectTag={setSelectedTag}
+          totalVideos={videos.length}
+          totalSizeFormatted={formatBytes(totalSizeBytes)}
+          lastSyncFormatted={lastSyncFormatted}
+          isScanning={isScanning}
+          onRefresh={handleRefresh}
+          user={user}
+          hasLiveToken={!!accessToken}
+          onConnectToken={handleSignIn}
+          onLogout={handleLogout}
         />
-      ) : (
-        <>
-          {/* Filter and Control Bar */}
-          <FilterBar
+
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* View Switcher: OBS Live Studio vs Main Gallery */}
+          {activeTab === 'ndi-studio' ? (
+            <LiveStudio
+              playlist={ndiPlaylist}
+              onUpdatePlaylist={setNdiPlaylist}
+              groups={videoGroups}
+              allVideos={videos}
+              favorites={favorites}
+              accessToken={accessToken}
+              onConnectToken={handleSignIn}
+              onBackToGallery={() => setActiveTab('gallery')}
+            />
+          ) : (
+            <>
+              {/* Filter and Control Bar */}
+              <FilterBar
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             selectedResolution={selectedResolution}
@@ -476,7 +564,7 @@ export default function App() {
           )}
 
           {/* Main Video Gallery Grid */}
-          <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-8">
+          <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 md:p-8">
             {/* Empty state: No folder chosen or searching */}
             {videos.length === 0 && !isScanning ? (
               <div className="py-20 flex flex-col items-center justify-center text-center max-w-md mx-auto">
@@ -711,21 +799,28 @@ export default function App() {
         </>
       )}
 
+          {/* Minimal Footer */}
+          <footer className="border-t border-zinc-800/80 py-4 px-6 text-center text-xs text-zinc-600">
+            Galeria de Vídeos FUNDOS - Google Drive API v3 - Conexão criptografada
+          </footer>
+        </div>
+      </div>
+
       {/* Floating OBS Live Bar (when in gallery mode with items in queue) */}
       {activeTab === 'gallery' && ndiPlaylist.length > 0 && (
-        <div className="fixed bottom-6 right-6 z-40 bg-zinc-900/95 border border-red-500/40 rounded-2xl p-3 shadow-2xl flex items-center gap-3 backdrop-blur-md animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-4 sm:bottom-6 right-4 sm:right-6 z-40 bg-zinc-900/95 border border-red-500/40 rounded-2xl p-2.5 sm:p-3 shadow-2xl flex items-center gap-2.5 sm:gap-3 backdrop-blur-md animate-in slide-in-from-bottom-5 max-w-[calc(100vw-2rem)]">
           <div className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-md shadow-red-600/30 shrink-0">
             <Radio className="w-4 h-4 animate-pulse" />
           </div>
-          <div>
-            <p className="text-xs font-semibold text-zinc-100">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-zinc-100 truncate">
               {ndiPlaylist.length} {ndiPlaylist.length === 1 ? 'vídeo na Fila OBS' : 'vídeos na Fila OBS'}
             </p>
-            <p className="text-[10px] text-zinc-400">Pronto para transmissão ao vivo</p>
+            <p className="text-[10px] text-zinc-400 truncate">Pronto para transmissão ao vivo</p>
           </div>
           <button
             onClick={() => setActiveTab('ndi-studio')}
-            className="cursor-pointer px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors ml-2"
+            className="cursor-pointer shrink-0 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors ml-1 sm:ml-2"
           >
             Abrir Estúdio OBS
           </button>
@@ -767,11 +862,6 @@ export default function App() {
         }}
         onCustomSearch={handleCustomFolderSearch}
       />
-
-      {/* Minimal Footer */}
-      <footer className="border-t border-zinc-800/80 py-4 px-6 text-center text-xs text-zinc-600">
-        Galeria de Vídeos FUNDOS - Google Drive API v3 - Conexão criptografada
-      </footer>
     </div>
   );
 }

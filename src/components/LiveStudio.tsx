@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { DriveVideo } from '../types';
 import type { VideoGroup } from '../services/tags';
 import { api } from '../services/api';
+import { getAccessToken } from '../services/auth';
 import {
   Play,
   Pause,
@@ -32,6 +33,8 @@ import {
   Settings,
   RotateCcw,
   Zap,
+  AlertTriangle,
+  KeyRound,
 } from 'lucide-react';
 import { StudioSettingsPanel } from './StudioSettingsPanel';
 import {
@@ -122,6 +125,7 @@ interface LiveStudioProps {
   allVideos: DriveVideo[];
   favorites: Set<string>;
   accessToken: string | null;
+  onConnectToken?: () => Promise<any>;
   onBackToGallery: () => void;
 }
 
@@ -131,6 +135,8 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   groups,
   allVideos,
   favorites,
+  accessToken,
+  onConnectToken,
   onBackToGallery,
 }) => {
   const [liveChannel, setLiveChannel] = useState<string | null>(null);
@@ -143,6 +149,8 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [lastSyncTs, setLastSyncTs] = useState<number>(Date.now());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [liveSyncError, setLiveSyncError] = useState<string | null>(null);
+  const [isReconnecting, setIsReconnecting] = useState(false);
   // Configurações do Live (Program/Ao Vivo) transmitidas para o OBS
   const [liveConfig, setLiveConfig] = useState<StudioVideoConfig>(() => loadStudioConfig());
   // Configurações do Preview (Staging/Ajustes) editadas no painel
@@ -273,6 +281,12 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }) => {
       if (!liveChannel) return;
 
+      // Do not attempt to push state if not authenticated with Google Drive
+      const currentToken = accessToken || getAccessToken();
+      if (!currentToken) {
+        return;
+      }
+
       const vidId = override?.videoId !== undefined ? override.videoId : currentVideo?.id ?? null;
       const playing = override?.isPlaying !== undefined ? override.isPlaying : isPlaying;
       const muted = override?.isMuted !== undefined ? override.isMuted : isMuted;
@@ -294,11 +308,20 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
           videoConfig: cfg,
         });
         setLastSyncTs(Date.now());
-      } catch (err) {
-        console.warn('Erro ao enviar estado live:', err);
+        if (liveSyncError) setLiveSyncError(null);
+      } catch (err: any) {
+        const isAuthErr =
+          err?.message?.includes('Sessão expirada') ||
+          err?.message?.includes('não conectada') ||
+          err?.message?.includes('401');
+        if (isAuthErr) {
+          setLiveSyncError('Sessão do Google Drive expirada. Sincronização ao vivo pausada.');
+        } else {
+          console.warn('Erro ao enviar estado live:', err);
+        }
       }
     },
-    [liveChannel, currentVideo?.id, isPlaying, isMuted, volume, playbackMode, liveConfig],
+    [liveChannel, accessToken, currentVideo?.id, isPlaying, isMuted, volume, playbackMode, liveConfig, liveSyncError],
   );
 
   // Apply preview adjustments to live broadcast
@@ -324,15 +347,30 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     showToast('Ajustes do preview descartados. Retornado à versão ativa no Ao Vivo.');
   }, [liveConfig]);
 
-  // Periodic heartbeat push every 3 seconds while studio is open
+  // Periodic heartbeat push every 3 seconds while studio is open AND authenticated
   useEffect(() => {
     if (!liveChannel) return;
+    const currentToken = accessToken || getAccessToken();
+    if (!currentToken) return;
+
     pushState();
     const timer = setInterval(() => {
-      pushState();
+      const activeToken = getAccessToken();
+      if (activeToken) {
+        pushState();
+      }
     }, 3000);
     return () => clearInterval(timer);
-  }, [liveChannel, pushState]);
+  }, [liveChannel, accessToken, pushState]);
+
+  // Automatically sync and restore preview when token is renewed
+  useEffect(() => {
+    if (accessToken && liveChannel) {
+      setLiveSyncError(null);
+      setVideoPreviewError(false);
+      pushState();
+    }
+  }, [accessToken, liveChannel, pushState]);
 
   // Handle Play/Pause
   const togglePlayPause = () => {
@@ -442,6 +480,48 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         <div className="fixed top-18 right-6 z-50 bg-emerald-950 border border-emerald-600 text-emerald-200 px-4 py-2.5 rounded-xl shadow-2xl text-xs font-medium animate-in slide-in-from-top-3 flex items-center gap-2">
           <Check className="w-4 h-4 text-emerald-400" />
           <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Session Expired / Token Missing Warning Banner */}
+      {(!accessToken || liveSyncError) && (
+        <div className="bg-amber-950/80 border border-amber-500/50 rounded-2xl p-4 shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-200 text-xs animate-in slide-in-from-top-2 backdrop-blur-md">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/30">
+              <AlertTriangle className="w-5 h-5 animate-pulse" />
+            </div>
+            <div>
+              <p className="font-semibold text-amber-100 text-sm">
+                Sessão do Google Drive expirada ou desconectada
+              </p>
+              <p className="text-amber-300/80 text-[11px] mt-0.5">
+                {liveSyncError || 'A transmissão de mídia no OBS e os comandos em tempo real exigem uma sessão ativa.'}
+              </p>
+            </div>
+          </div>
+          {onConnectToken && (
+            <button
+              onClick={async () => {
+                if (isReconnecting) return;
+                setIsReconnecting(true);
+                try {
+                  await onConnectToken();
+                  setLiveSyncError(null);
+                  setVideoPreviewError(false);
+                  showToast('Sessão renovada com sucesso!');
+                } catch {
+                  showToast('Falha ao reconectar. Tente novamente.');
+                } finally {
+                  setIsReconnecting(false);
+                }
+              }}
+              disabled={isReconnecting}
+              className="cursor-pointer shrink-0 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors flex items-center gap-2 shadow-md shadow-amber-500/20 disabled:opacity-60"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{isReconnecting ? 'Reconectando...' : 'Reconectar Google Drive'}</span>
+            </button>
+          )}
         </div>
       )}
 
