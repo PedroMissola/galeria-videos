@@ -6,6 +6,10 @@ import {
   runPipelineForUser,
   persistVideoPipelineEntities,
 } from '../services/videoPipeline.js';
+import {
+  getPipelineSchedulerStatus,
+  triggerManualPipelineEnhancement,
+} from '../services/pipelineScheduler.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -178,6 +182,32 @@ router.post('/analyze', (req: AuthedRequest, res) => {
 
   const result = processSingleVideo(filename);
   res.json(result);
+});
+
+/**
+ * GET /api/pipeline/scheduler
+ * Retorna o status do agendador noturno (próxima execução 00:00, tempo restante, histórico)
+ */
+router.get('/scheduler', (_req: AuthedRequest, res) => {
+  const status = getPipelineSchedulerStatus();
+  res.json(status);
+});
+
+/**
+ * POST /api/pipeline/scheduler/run-now
+ * Dispara uma execução manual do aprimoramento imediatamente sem precisar de terminal
+ */
+router.post('/scheduler/run-now', async (_req: AuthedRequest, res) => {
+  try {
+    const result = await triggerManualPipelineEnhancement();
+    res.json({
+      ok: true,
+      message: 'Aprimoramento global do pipeline concluído com sucesso.',
+      result,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Falha ao executar aprimoramento' });
+  }
 });
 
 export default router;

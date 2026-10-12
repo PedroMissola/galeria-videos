@@ -733,3 +733,143 @@ export function runPipelineForUser(userId: string): {
     results: processedList,
   };
 }
+
+export interface CorpusEnhancementResult {
+  runId: number;
+  triggerType: string;
+  totalVideosProcessed: number;
+  totalUsersProcessed: number;
+  clustersCount: number;
+  topNamesCount: number;
+  durationMs: number;
+  topNames: Array<{ name: string; count: number }>;
+  topClusters: Array<{ cluster: string; count: number }>;
+}
+
+/**
+ * Aprimoramento Global Noturno (Scheduler):
+ * Executa o Pipeline em todo o corpus de vídeos, aprimorando agrupamentos,
+ * nomes mais recorrentes e persistindo métricas na tabela pipeline_scheduler_runs.
+ */
+export function runCorpusEnhancement(
+  triggerType: 'SCHEDULED_MIDNIGHT' | 'MANUAL' | 'INITIAL' = 'SCHEDULED_MIDNIGHT',
+): CorpusEnhancementResult {
+  const startedAt = Math.floor(Date.now() / 1000);
+  const startTimeMs = Date.now();
+
+  logger.info('Iniciando Aprimoramento Global do Pipeline (Scheduler)', { triggerType, startedAt });
+
+  // Inserir registro inicial da execução
+  const initRun = db.prepare(`
+    INSERT INTO pipeline_scheduler_runs (
+      started_at, status, trigger_type, videos_processed, clusters_count, top_names_count, duration_ms
+    ) VALUES (?, 'RUNNING', ?, 0, 0, 0, 0)
+  `).run(startedAt, triggerType);
+
+  const runId = Number(initRun.lastInsertRowid);
+
+  try {
+    const users = db.prepare('SELECT DISTINCT user_id FROM videos').all() as Array<{ user_id: string }>;
+
+    let totalVideos = 0;
+    const allClusters = new Set<string>();
+
+    for (const { user_id } of users) {
+      const res = runPipelineForUser(user_id);
+      totalVideos += res.total;
+      res.results.forEach((r) => allClusters.add(r.categoriaAgrupamento));
+    }
+
+    // Top nomes recorrentes consolidados
+    const topNamesRows = db.prepare(`
+      SELECT nome_principal, COUNT(*) as count
+      FROM video_pipeline_metadata
+      WHERE nome_principal IS NOT NULL AND nome_principal != ''
+      GROUP BY nome_principal
+      ORDER BY count DESC
+      LIMIT 16
+    `).all() as Array<{ nome_principal: string; count: number }>;
+
+    // Top clusters consolidados
+    const topClustersRows = db.prepare(`
+      SELECT categoria_agrupamento, COUNT(*) as count
+      FROM video_pipeline_metadata
+      GROUP BY categoria_agrupamento
+      ORDER BY count DESC
+      LIMIT 16
+    `).all() as Array<{ categoria_agrupamento: string; count: number }>;
+
+    const durationMs = Date.now() - startTimeMs;
+    const finishedAt = Math.floor(Date.now() / 1000);
+
+    const summary = {
+      totalVideos,
+      usersCount: users.length,
+      clustersCount: allClusters.size,
+      topNames: topNamesRows.map((r) => ({ name: r.nome_principal, count: r.count })),
+      topClusters: topClustersRows.map((r) => ({ cluster: r.categoria_agrupamento, count: r.count })),
+    };
+
+    // Atualiza registro com sucesso
+    db.prepare(`
+      UPDATE pipeline_scheduler_runs SET
+        finished_at      = ?,
+        status           = 'SUCCESS',
+        videos_processed = ?,
+        clusters_count   = ?,
+        top_names_count  = ?,
+        duration_ms      = ?,
+        summary_json     = ?
+      WHERE id = ?
+    `).run(
+      finishedAt,
+      totalVideos,
+      allClusters.size,
+      topNamesRows.length,
+      durationMs,
+      JSON.stringify(summary),
+      runId,
+    );
+
+    logger.info('Aprimoramento Global do Pipeline concluído com sucesso', {
+      runId,
+      triggerType,
+      totalVideos,
+      clustersCount: allClusters.size,
+      durationMs,
+    });
+
+    return {
+      runId,
+      triggerType,
+      totalVideosProcessed: totalVideos,
+      totalUsersProcessed: users.length,
+      clustersCount: allClusters.size,
+      topNamesCount: topNamesRows.length,
+      durationMs,
+      topNames: summary.topNames,
+      topClusters: summary.topClusters,
+    };
+  } catch (err: any) {
+    const durationMs = Date.now() - startTimeMs;
+    const finishedAt = Math.floor(Date.now() / 1000);
+    const errorMessage = err?.message || String(err);
+
+    db.prepare(`
+      UPDATE pipeline_scheduler_runs SET
+        finished_at   = ?,
+        status        = 'ERROR',
+        duration_ms   = ?,
+        error_message = ?
+      WHERE id = ?
+    `).run(finishedAt, durationMs, errorMessage, runId);
+
+    logger.error('Erro durante o Aprimoramento Global do Pipeline (Scheduler)', {
+      runId,
+      triggerType,
+      error: errorMessage,
+    });
+
+    throw err;
+  }
+}

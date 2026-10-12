@@ -20,6 +20,7 @@ import timelineRouter from './routes/timeline.js';
 import similarRouter from './routes/similar.js';
 import liveRouter from './routes/live.js';
 import pipelineRouter from './routes/pipeline.js';
+import { startPipelineScheduler, stopPipelineScheduler } from './services/pipelineScheduler.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -102,6 +103,9 @@ const server = app.listen(port, host, () => {
     host,
     nodeEnv: process.env.NODE_ENV || 'development',
   });
+
+  // Iniciar o agendador automático noturno do pipeline (00:00)
+  startPipelineScheduler();
 });
 
 // Graceful shutdown
@@ -110,6 +114,9 @@ function shutdown(signal: string) {
   if (isShuttingDown) return;
   isShuttingDown = true;
   logger.info(`Sinal ${signal} recebido, iniciando encerramento gracioso...`, { signal });
+
+  // Pausar o scheduler
+  stopPipelineScheduler();
 
   const forceTimeout = setTimeout(() => {
     logger.error('Encerramento gracioso excedeu tempo limite de 10s, forçando saída');

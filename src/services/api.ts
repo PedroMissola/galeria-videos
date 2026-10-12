@@ -221,4 +221,16 @@ export const api = {
     if (!res.ok) return null;
     return res.json();
   },
+
+  async getPipelineSchedulerStatus(): Promise<any> {
+    const res = await authed('/api/pipeline/scheduler');
+    if (!res.ok) return null;
+    return res.json();
+  },
+
+  async triggerPipelineEnhancement(): Promise<any> {
+    const res = await authed('/api/pipeline/scheduler/run-now', { method: 'POST' });
+    if (!res.ok) throw new Error('Falha ao disparar aprimoramento');
+    return res.json();
+  },
 };

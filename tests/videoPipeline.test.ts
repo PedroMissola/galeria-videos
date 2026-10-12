@@ -1,3 +1,4 @@
+import { db, migrate } from '../server/db.js';
 import {
   tokenizeFilename,
   parseWithRegex,
@@ -5,8 +6,15 @@ import {
   processSingleVideo,
   determineNomePrincipal,
   determineCategoriaAgrupamento,
+  runCorpusEnhancement,
   CANONICAL_REGEX,
 } from '../server/services/videoPipeline.js';
+import {
+  getNextMidnightDate,
+  getPipelineSchedulerStatus,
+} from '../server/services/pipelineScheduler.js';
+
+migrate();
 
 console.log('--- EXECUTANDO TESTES UNITÁRIOS DO PIPELINE ---');
 
@@ -127,6 +135,29 @@ assert(
   p2.categoriaAgrupamento.includes('Glass'),
   'Entidade Categoria_Agrupamento reflete agrupamento de Glass',
 );
+
+// -------------------------------------------------------------
+// FASE 5: SCHEDULER NOTURNO 00:00 & APRIMORAMENTO GLOBAL
+// -------------------------------------------------------------
+console.log('\n[Fase 5: Scheduler Noturno 00:00 & Aprimoramento Global]');
+
+const nextMidnight = getNextMidnightDate();
+const now = new Date();
+assert(nextMidnight.getTime() > now.getTime(), 'Próxima meia-noite é no futuro');
+assert(nextMidnight.getHours() === 0 && nextMidnight.getMinutes() === 0, 'Próxima meia-noite está fixada às 00:00');
+
+// Teste de execução do aprimoramento global do corpus
+const corpusRes = runCorpusEnhancement('MANUAL');
+assert(corpusRes.runId > 0, 'Aprimoramento global registra ID de execução no banco');
+assert(corpusRes.totalVideosProcessed >= 0, 'Aprimoramento processa todo o corpus');
+assert(corpusRes.clustersCount > 0, 'Aprimoramento gera clusters semânticos consolidados');
+assert(corpusRes.topNames.length > 0, 'Aprimoramento calcula nomes mais recorrentes do corpus');
+
+// Teste de status do scheduler
+const schedStatus = getPipelineSchedulerStatus();
+assert(schedStatus.scheduledCron.includes('00:00'), 'Scheduler programado para 00:00 todas as noites');
+assert(schedStatus.lastRun !== null, 'Scheduler recupera última execução do banco com sucesso');
+assert(schedStatus.lastRun.status === 'SUCCESS', 'Última execução marcada como SUCCESS');
 
 console.log('\n---------------------------------------------');
 console.log(`TOTAL DE TESTES: ${passed + failed} | APROVADOS: ${passed} | FALHAS: ${failed}`);

@@ -140,6 +140,21 @@ export function migrate() {
     CREATE INDEX IF NOT EXISTS idx_vpm_user_cat ON video_pipeline_metadata(user_id, categoria_agrupamento);
     CREATE INDEX IF NOT EXISTS idx_vpm_nome_prin ON video_pipeline_metadata(user_id, nome_principal);
     CREATE INDEX IF NOT EXISTS idx_vpm_resolucao ON video_pipeline_metadata(user_id, formato_resolucao);
+
+    CREATE TABLE IF NOT EXISTS pipeline_scheduler_runs (
+      id               INTEGER PRIMARY KEY AUTOINCREMENT,
+      started_at       INTEGER NOT NULL,
+      finished_at      INTEGER,
+      status           TEXT NOT NULL,
+      trigger_type     TEXT NOT NULL,
+      videos_processed INTEGER NOT NULL DEFAULT 0,
+      clusters_count   INTEGER NOT NULL DEFAULT 0,
+      top_names_count  INTEGER NOT NULL DEFAULT 0,
+      duration_ms      INTEGER NOT NULL DEFAULT 0,
+      error_message    TEXT,
+      summary_json     TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_psr_started ON pipeline_scheduler_runs(started_at DESC);
   `);
 
   // Ensure video_config column exists in existing database
