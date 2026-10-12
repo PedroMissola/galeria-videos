@@ -72,23 +72,6 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
-              <Film className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <span className="font-semibold text-zinc-100 tracking-tight text-xs sm:text-sm">GALERIA</span>
-                <span className="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 font-mono font-medium border border-blue-500/20 truncate max-w-[100px] sm:max-w-[160px] md:max-w-[220px]">
-                  {currentFolder ? currentFolder.name : 'FUNDOS'}
-                </span>
-              </div>
-              <p className="text-[10px] sm:text-[11px] text-zinc-400 truncate max-w-[120px] sm:max-w-[200px] hidden xs:block">
-                {currentFolder ? currentFolder.path : 'Google Drive'}
-              </p>
-            </div>
-          </div>
-
           {/* Navigation View Switcher (Galeria vs Playout NDI) */}
           {onTabChange && (
             <div className="hidden md:flex items-center bg-zinc-900/90 border border-zinc-800 p-1 rounded-xl shrink-0">
