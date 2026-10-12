@@ -236,9 +236,6 @@ export function computeVideoSpecs(
     } else if (lowerName.includes('1280x720') || lowerName.includes('720p') || lowerName.includes('hd')) {
       width = 1280;
       height = 720;
-    } else if (lowerName.includes('1080x1920') || lowerName.includes('vertical') || lowerName.includes('reels') || lowerName.includes('tiktok') || lowerName.includes('shorts')) {
-      width = 1080;
-      height = 1920;
     }
   }
 
@@ -307,16 +304,8 @@ export function computeVideoSpecs(
       (height >= 680 && height < 1000) ||
       (width >= 1200 && width < 1900 && !isUltrawide));
 
-  // Vertical (Shorts/Reels) check: height > width
-  const isVerticalByName =
-    lowerName.includes('vertical') ||
-    lowerName.includes('9:16') ||
-    lowerName.includes('reels') ||
-    lowerName.includes('tiktok') ||
-    lowerName.includes('shorts') ||
-    lowerName.includes('1080x1920');
-
-  const isVertical = isVerticalByName || (width > 0 && height > 0 && height > width * 1.1);
+  // Vertical format is disabled as worship background videos are widescreen (16:9 or ultrawide)
+  const isVertical = false;
 
   // Labels
   let resolutionLabel = 'HD';
@@ -326,16 +315,11 @@ export function computeVideoSpecs(
   else if (is720p) resolutionLabel = '720p HD';
   else if (width > 0 && height > 0) resolutionLabel = `${width}x${height}`;
 
-  let aspectRatioLabel = '16:9';
+  let aspectRatioLabel = '16:9 Widescreen';
   if (isUltrawide) {
     aspectRatioLabel = aspectRatio >= 3.2 ? '32:9 Super Ultra' : '21:9 Ultrawide';
-  } else if (isVertical) {
-    aspectRatioLabel = '9:16 Vertical';
-  } else if (width > 0 && height > 0) {
-    if (Math.abs(aspectRatio - 1.777) < 0.1) aspectRatioLabel = '16:9 Widescreen';
-    else if (Math.abs(aspectRatio - 1.333) < 0.1) aspectRatioLabel = '4:3 Standard';
-    else if (Math.abs(aspectRatio - 1.0) < 0.1) aspectRatioLabel = '1:1 Square';
-    else aspectRatioLabel = `${aspectRatio.toFixed(2)}:1`;
+  } else if (width > 0 && height > 0 && Math.abs(aspectRatio - 1.777) < 0.2) {
+    aspectRatioLabel = '16:9 Widescreen';
   }
 
   // Determine folder

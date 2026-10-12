@@ -191,6 +191,17 @@ export function migrate() {
     logger.warn('Failed to verify videos pipeline columns:', { err: String(err) });
   }
 
+  // Sanitization: Ensure all videos are 16:9 widescreen or ultrawide (no 9:16 vertical)
+  try {
+    db.exec(`
+      UPDATE videos SET is_vertical = 0 WHERE is_vertical != 0;
+      UPDATE videos SET aspect_ratio_label = '16:9 Widescreen' WHERE aspect_ratio_label LIKE '%9:16%' OR aspect_ratio_label LIKE '%Vertical%';
+      UPDATE videos SET width = 1920, height = 1080 WHERE width = 1080 AND height = 1920;
+    `);
+  } catch (err) {
+    logger.warn('Failed to sanitize vertical videos in SQLite:', { err: String(err) });
+  }
+
   logger.info('Database migrations applied successfully');
 }
 

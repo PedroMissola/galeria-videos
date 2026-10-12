@@ -108,9 +108,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     if (fmt.startsWith('1080P') || video.is1080p) {
       return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
     }
-    if (video.isVertical) {
-      return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
-    }
     return 'bg-zinc-800 text-zinc-300 border-zinc-700';
   };
 
@@ -121,16 +118,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
       onMouseLeave={handleMouseLeave}
       className="group cursor-pointer relative flex flex-col bg-zinc-900/60 hover:bg-zinc-900/90 rounded-2xl border border-zinc-800/80 hover:border-zinc-700 overflow-hidden transition-all duration-200 hover:shadow-xl hover:shadow-blue-500/5 hover:-translate-y-0.5"
     >
-      {/* Thumbnail & Video Preview Aspect Container */}
-      <div
-        className={`relative w-full overflow-hidden bg-zinc-950 flex items-center justify-center ${
-          video.isUltrawide
-            ? 'aspect-[21/9]'
-            : video.isVertical
-            ? 'aspect-[9/16]'
-            : 'aspect-video'
-        }`}
-      >
+      {/* Thumbnail & Video Preview Aspect Container: 16:9 Widescreen padronizado */}
+      <div className="relative w-full overflow-hidden bg-zinc-950 flex items-center justify-center aspect-video">
         {/* Skeleton Shimmer while thumbnail is downloading */}
         {!imageLoaded && !thumbError && (
           <div className="absolute inset-0 bg-zinc-900 animate-pulse flex items-center justify-center">
@@ -215,11 +204,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           {video.isUltrawide && (
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-purple-900/80 text-purple-200 border border-purple-500/40 backdrop-blur-md">
               21:9
-            </span>
-          )}
-          {video.isVertical && (
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-rose-900/80 text-rose-200 border border-rose-500/40 backdrop-blur-md">
-              9:16
             </span>
           )}
         </div>
