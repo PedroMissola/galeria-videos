@@ -203,7 +203,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     id: 'vertical',
     name: 'Vertical 9:16',
     emoji: '📱',
-    description: 'Reels, Shorts e TikTok',
+    description: 'Reels, Shorts, TikTok e Totens',
     config: {
       outputWidth: 1080,
       outputHeight: 1920,
@@ -213,6 +213,63 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     },
     obsRecommendations: {
       bitrateKbps: 6000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+    },
+  },
+  {
+    id: 'quadrado-1-1',
+    name: 'Quadrado 1:1',
+    emoji: '⏹️',
+    description: 'Retorno de palco, painéis quadrados e feeds',
+    config: {
+      outputWidth: 1080,
+      outputHeight: 1080,
+      aspectPreset: '1:1',
+      fillMode: 'contain',
+      videoQualityPreset: 'high',
+    },
+    obsRecommendations: {
+      bitrateKbps: 6000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+    },
+  },
+  {
+    id: 'classico-4-3',
+    name: 'Clássico 4:3',
+    emoji: '📺',
+    description: 'Projetores 4:3 e telas legadas',
+    config: {
+      outputWidth: 1440,
+      outputHeight: 1080,
+      aspectPreset: '4:3',
+      fillMode: 'contain',
+      videoQualityPreset: 'high',
+    },
+    obsRecommendations: {
+      bitrateKbps: 6000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+    },
+  },
+  {
+    id: 'super-ultrawide-32-9',
+    name: 'Super Ultrawide 32:9',
+    emoji: '🌌',
+    description: 'Paredes de LED triplas e telões panorâmicos',
+    config: {
+      outputWidth: 3840,
+      outputHeight: 1080,
+      aspectPreset: '32:9',
+      fillMode: 'contain',
+      videoQualityPreset: 'high',
+    },
+    obsRecommendations: {
+      bitrateKbps: 10000,
       codec: 'H.264 (NVENC)',
       chroma: '4:2:0',
       keyframeSec: 2,
@@ -282,6 +339,81 @@ export const STUDIO_PRESETS: StudioPreset[] = [
 ];
 
 const STORAGE_KEY = 'studio_video_config_v1';
+
+export function areConfigsEqual(a: StudioVideoConfig, b: StudioVideoConfig): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.aspectPreset === b.aspectPreset &&
+    a.outputWidth === b.outputWidth &&
+    a.outputHeight === b.outputHeight &&
+    a.fillMode === b.fillMode &&
+    a.alignX === b.alignX &&
+    a.alignY === b.alignY &&
+    a.padding === b.padding &&
+    a.zoom === b.zoom &&
+    a.offsetX === b.offsetX &&
+    a.offsetY === b.offsetY &&
+    a.imageRendering === b.imageRendering &&
+    a.videoQualityPreset === b.videoQualityPreset &&
+    a.brightness === b.brightness &&
+    a.contrast === b.contrast &&
+    a.saturation === b.saturation &&
+    a.hueRotate === b.hueRotate &&
+    a.blur === b.blur &&
+    a.sepia === b.sepia &&
+    a.volume === b.volume &&
+    a.isMuted === b.isMuted &&
+    a.loopMode === b.loopMode &&
+    a.playbackRate === b.playbackRate &&
+    a.preservePitch === b.preservePitch &&
+    a.transition === b.transition &&
+    a.transitionDurationMs === b.transitionDurationMs &&
+    a.showSafeArea === b.showSafeArea &&
+    a.showGrid === b.showGrid &&
+    a.showTimecode === b.showTimecode &&
+    a.showTitle === b.showTitle &&
+    a.backgroundColor === b.backgroundColor &&
+    a.latencyMode === b.latencyMode
+  );
+}
+
+export function getChangedConfigKeys(preview: StudioVideoConfig, live: StudioVideoConfig): string[] {
+  if (!preview || !live) return [];
+  const changes: string[] = [];
+  if (
+    preview.aspectPreset !== live.aspectPreset ||
+    preview.outputWidth !== live.outputWidth ||
+    preview.outputHeight !== live.outputHeight
+  ) {
+    changes.push(`Proporção ${preview.aspectPreset} (${preview.outputWidth}×${preview.outputHeight})`);
+  }
+  if (preview.fillMode !== live.fillMode) changes.push(`Preenchimento (${preview.fillMode})`);
+  if (preview.alignX !== live.alignX || preview.alignY !== live.alignY) {
+    changes.push(`Alinhamento (${preview.alignX}/${preview.alignY})`);
+  }
+  if (preview.zoom !== live.zoom) changes.push(`Zoom (${preview.zoom}×)`);
+  if (preview.offsetX !== live.offsetX || preview.offsetY !== live.offsetY) {
+    changes.push(`Posição (X:${preview.offsetX} Y:${preview.offsetY})`);
+  }
+  if (preview.padding !== live.padding) changes.push(`Margem (${preview.padding}px)`);
+  if (preview.brightness !== live.brightness) changes.push(`Brilho (${preview.brightness}%)`);
+  if (preview.contrast !== live.contrast) changes.push(`Contraste (${preview.contrast}%)`);
+  if (preview.saturation !== live.saturation) changes.push(`Saturação (${preview.saturation}%)`);
+  if (preview.hueRotate !== live.hueRotate) changes.push(`Matiz (${preview.hueRotate}°)`);
+  if (preview.blur !== live.blur) changes.push(`Desfoque (${preview.blur}px)`);
+  if (preview.sepia !== live.sepia) changes.push(`Sépia (${preview.sepia}%)`);
+  if (preview.isMuted !== live.isMuted) changes.push(preview.isMuted ? 'Mudo' : 'Com Áudio');
+  if (preview.volume !== live.volume) changes.push(`Volume (${Math.round(preview.volume * 100)}%)`);
+  if (preview.playbackRate !== live.playbackRate) changes.push(`Velocidade (${preview.playbackRate}×)`);
+  if (preview.loopMode !== live.loopMode) changes.push(`Loop (${preview.loopMode})`);
+  if (preview.showSafeArea !== live.showSafeArea) changes.push(preview.showSafeArea ? 'Safe Area Ativo' : 'Safe Area Oculto');
+  if (preview.showGrid !== live.showGrid) changes.push(preview.showGrid ? 'Grade Ativa' : 'Grade Oculta');
+  if (preview.showTimecode !== live.showTimecode) changes.push(preview.showTimecode ? 'Timecode Ativo' : 'Timecode Oculto');
+  if (preview.showTitle !== live.showTitle) changes.push(preview.showTitle ? 'Título Ativo' : 'Título Oculto');
+  if (preview.backgroundColor !== live.backgroundColor) changes.push(`Fundo (${preview.backgroundColor})`);
+  if (preview.latencyMode !== live.latencyMode) changes.push(`Latência (${preview.latencyMode})`);
+  return changes;
+}
 
 export function loadStudioConfig(): StudioVideoConfig {
   try {

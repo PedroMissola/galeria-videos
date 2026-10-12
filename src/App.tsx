@@ -286,6 +286,9 @@ export default function App() {
       'ULTRAWIDE': 0,
       'SUPER_ULTRAWIDE': 0,
       'TRIPLE_ULTRAWIDE': 0,
+      '9:16': 0,
+      '1:1': 0,
+      '4:3': 0,
       ultrawide: 0,
       '4k': 0,
       '1440p': 0,
@@ -302,13 +305,23 @@ export default function App() {
       else if (res === 'TRIPLE_ULTRAWIDE') counts['TRIPLE_ULTRAWIDE']++;
       else if (res === 'ULTRAWIDE') counts['ULTRAWIDE']++;
 
+      if (v.isVertical || res === '9:16' || res === 'VERTICAL') {
+        counts['9:16']++;
+        counts.vertical++;
+      }
+      if (v.isSquare || res === '1:1' || res === 'QUADRADO') {
+        counts['1:1']++;
+      }
+      if (v.is4_3 || res === '4:3') {
+        counts['4:3']++;
+      }
+
       // Suporte legado
       if (v.isUltrawide) counts.ultrawide++;
       if (v.is4K) counts['4k']++;
       if (v.is1080p) counts['1080p']++;
       if (v.is1440p) counts['1440p']++;
       if (v.is720p) counts['720p']++;
-      if (v.isVertical) counts.vertical++;
     }
 
     return counts;

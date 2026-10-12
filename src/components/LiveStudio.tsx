@@ -31,6 +31,7 @@ import {
   Sliders,
   Settings,
   RotateCcw,
+  Zap,
 } from 'lucide-react';
 import { StudioSettingsPanel } from './StudioSettingsPanel';
 import {
@@ -42,6 +43,8 @@ import {
   configToObjectFit,
   formatTimecode,
   DEFAULT_STUDIO_CONFIG,
+  areConfigsEqual,
+  getChangedConfigKeys,
 } from '../services/studioConfig';
 
 // Polyfill safeguard: strip obsolete powerPreference from WebGPU/WebGL adapter requests
@@ -140,7 +143,16 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [lastSyncTs, setLastSyncTs] = useState<number>(Date.now());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [videoConfig, setVideoConfig] = useState<StudioVideoConfig>(() => loadStudioConfig());
+  // Configurações do Live (Program/Ao Vivo) transmitidas para o OBS
+  const [liveConfig, setLiveConfig] = useState<StudioVideoConfig>(() => loadStudioConfig());
+  // Configurações do Preview (Staging/Ajustes) editadas no painel
+  const [previewConfig, setPreviewConfig] = useState<StudioVideoConfig>(() => loadStudioConfig());
+  // Modo direto (aplica sem aprovação) ou modo estúdio (aprovação explícita via botão)
+  const [autoApplyToLive, setAutoApplyToLive] = useState(false);
+  const [justAppliedToLive, setJustAppliedToLive] = useState(false);
+
+  const hasPendingChanges = !areConfigsEqual(previewConfig, liveConfig);
+  const pendingChangesList = getChangedConfigKeys(previewConfig, liveConfig);
   const [activeRightTab, setActiveRightTab] = useState<'queue' | 'settings'>('queue');
 
   const currentVideo = playlist[currentIndex] || null;
@@ -180,19 +192,19 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }
   }, []);
 
-  // Sync preview video element with playback and config changes
+  // Sync preview video element with playback and previewConfig changes
   useEffect(() => {
     const v = previewVideoRef.current;
     if (!v) return;
 
-    v.muted = videoConfig.isMuted;
-    v.volume = Math.max(0, Math.min(1, videoConfig.volume));
-    v.loop = videoConfig.loopMode === 'single';
-    if (videoConfig.playbackRate > 0) {
-      v.playbackRate = videoConfig.playbackRate;
+    v.muted = previewConfig.isMuted;
+    v.volume = Math.max(0, Math.min(1, previewConfig.volume));
+    v.loop = previewConfig.loopMode === 'single';
+    if (previewConfig.playbackRate > 0) {
+      v.playbackRate = previewConfig.playbackRate;
     }
     if ('preservesPitch' in v) {
-      (v as any).preservesPitch = videoConfig.preservePitch;
+      (v as any).preservesPitch = previewConfig.preservePitch;
     }
 
     if (isPlaying) {
@@ -202,11 +214,11 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }
   }, [
     isPlaying,
-    videoConfig.isMuted,
-    videoConfig.volume,
-    videoConfig.loopMode,
-    videoConfig.playbackRate,
-    videoConfig.preservePitch,
+    previewConfig.isMuted,
+    previewConfig.volume,
+    previewConfig.loopMode,
+    previewConfig.playbackRate,
+    previewConfig.preservePitch,
   ]);
 
   // When active video changes, reset error state and time
@@ -244,10 +256,10 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Persist studio config automatically
+  // Persist approved studio config automatically
   useEffect(() => {
-    saveStudioConfig(videoConfig);
-  }, [videoConfig]);
+    saveStudioConfig(liveConfig);
+  }, [liveConfig]);
 
   // Push state to backend
   const pushState = useCallback(
@@ -269,7 +281,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         override?.isLooping !== undefined
           ? override.isLooping
           : playbackMode === 'loop-single';
-      const cfg = override?.videoConfig !== undefined ? override.videoConfig : videoConfig;
+      const cfg = override?.videoConfig !== undefined ? override.videoConfig : liveConfig;
 
       try {
         await api.pushLiveState(liveChannel, {
@@ -286,8 +298,31 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         console.warn('Erro ao enviar estado live:', err);
       }
     },
-    [liveChannel, currentVideo?.id, isPlaying, isMuted, volume, playbackMode, videoConfig],
+    [liveChannel, currentVideo?.id, isPlaying, isMuted, volume, playbackMode, liveConfig],
   );
+
+  // Apply preview adjustments to live broadcast
+  const handleApplyToLive = useCallback(() => {
+    setLiveConfig(previewConfig);
+    saveStudioConfig(previewConfig);
+    pushState({
+      videoConfig: previewConfig,
+      isMuted: previewConfig.isMuted,
+      volume: previewConfig.volume,
+      isLooping: previewConfig.loopMode === 'single',
+    });
+    setJustAppliedToLive(true);
+    setTimeout(() => setJustAppliedToLive(false), 2000);
+    showToast('✓ Ajustes aplicados e transmitidos com sucesso para o Ao Vivo no OBS!');
+  }, [previewConfig, pushState]);
+
+  // Discard preview changes and revert to current live config
+  const handleDiscardPreviewChanges = useCallback(() => {
+    setPreviewConfig(liveConfig);
+    setIsMuted(liveConfig.isMuted);
+    setVolume(liveConfig.volume);
+    showToast('Ajustes do preview descartados. Retornado à versão ativa no Ao Vivo.');
+  }, [liveConfig]);
 
   // Periodic heartbeat push every 3 seconds while studio is open
   useEffect(() => {
@@ -425,6 +460,16 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                 AO VIVO
               </span>
+              {hasPendingChanges && (
+                <button
+                  onClick={handleApplyToLive}
+                  className="cursor-pointer text-[11px] px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold border border-amber-500/40 flex items-center gap-1.5 shadow-md shadow-amber-500/20 transition-all animate-pulse"
+                  title="Aplicar alterações do preview no canal do OBS"
+                >
+                  <Zap className="w-3 h-3 fill-current" />
+                  <span>Aprovar Ajustes</span>
+                </button>
+              )}
             </div>
             <p className="text-xs text-zinc-400">
               Cole o link único como <strong className="text-zinc-200">Browser Source</strong> no OBS para transmissão em tempo real.
@@ -491,36 +536,71 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 font-semibold text-zinc-200">
                 <Monitor className="w-4 h-4 text-emerald-400" />
-                <span>Preview ao Vivo</span>
+                <span>Preview</span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
-                {videoConfig.aspectPreset} ({videoConfig.outputWidth}×{videoConfig.outputHeight})
+                {previewConfig.aspectPreset} ({previewConfig.outputWidth}×{previewConfig.outputHeight})
               </span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-                <span>{videoConfig.latencyMode === 'realtime' ? '⚡' : videoConfig.latencyMode === 'balanced' ? '⚖️' : '💎'}</span>
-                <span>{videoConfig.latencyMode}</span>
+                <span>{previewConfig.latencyMode === 'realtime' ? '⚡' : previewConfig.latencyMode === 'balanced' ? '⚖️' : '💎'}</span>
+                <span>{previewConfig.latencyMode}</span>
               </span>
               <span className="text-[10px] text-zinc-400 font-mono hidden md:inline">
-                {videoConfig.fillMode}
+                {previewConfig.fillMode}
               </span>
             </div>
 
-            {(videoConfig.zoom !== 1 || videoConfig.offsetX !== 0 || videoConfig.offsetY !== 0 || videoConfig.padding !== 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  const next = { ...videoConfig, zoom: 1, offsetX: 0, offsetY: 0, padding: 0 };
-                  setVideoConfig(next);
-                  pushState({ videoConfig: next });
-                  showToast('Enquadramento redefinido para 100%');
-                }}
-                className="cursor-pointer text-[10px] text-zinc-400 hover:text-emerald-400 flex items-center gap-1 px-2 py-0.5 rounded-lg bg-zinc-900 border border-zinc-800 transition-colors shrink-0"
-                title="Resetar zoom, margem e deslocamentos do enquadramento"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Resetar Enquadramento ({videoConfig.zoom}×)</span>
-              </button>
-            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              {hasPendingChanges ? (
+                <>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 animate-pulse">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                    <span>{pendingChangesList.length} ajuste{pendingChangesList.length === 1 ? '' : 's'} pendente{pendingChangesList.length === 1 ? '' : 's'}</span>
+                  </span>
+                  <button
+                    onClick={handleApplyToLive}
+                    className="cursor-pointer px-3 py-1 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/30 transition-all active:scale-[0.98] animate-pulse"
+                    title="Aprovar os ajustes de vídeo do preview e transmitir para o OBS"
+                  >
+                    <Zap className="w-3.5 h-3.5 fill-current" />
+                    <span>Aplicar no Ao Vivo</span>
+                  </button>
+                  <button
+                    onClick={handleDiscardPreviewChanges}
+                    className="cursor-pointer text-[10px] text-zinc-400 hover:text-red-400 px-2 py-1 rounded-lg hover:bg-zinc-800 transition-colors"
+                    title="Descartar mudanças no Preview e voltar ao que está no ar"
+                  >
+                    Descartar
+                  </button>
+                </>
+              ) : (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 flex items-center gap-1">
+                  <Check className="w-3 h-3 text-emerald-400" />
+                  <span>Ao Vivo Sincronizado</span>
+                </span>
+              )}
+
+              {(previewConfig.zoom !== 1 || previewConfig.offsetX !== 0 || previewConfig.offsetY !== 0 || previewConfig.padding !== 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = { ...previewConfig, zoom: 1, offsetX: 0, offsetY: 0, padding: 0 };
+                    setPreviewConfig(next);
+                    if (autoApplyToLive) {
+                      setLiveConfig(next);
+                      saveStudioConfig(next);
+                      pushState({ videoConfig: next });
+                    }
+                    showToast('Enquadramento redefinido para 100%');
+                  }}
+                  className="cursor-pointer text-[10px] text-zinc-400 hover:text-emerald-400 flex items-center gap-1 px-2 py-0.5 rounded-lg bg-zinc-900 border border-zinc-800 transition-colors shrink-0"
+                  title="Resetar zoom, margem e deslocamentos do enquadramento"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset ({previewConfig.zoom}×)</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Hardware acceleration / WebGL warning banner if unavailable */}
@@ -534,16 +614,19 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
             </div>
           )}
 
-          {/* Master Video Preview Container (Aspect Ratio Dinâmico com Error Boundary) */}
-          <PreviewErrorBoundary>
-            <div
-              className="relative border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl flex items-center justify-center transition-all mx-auto w-full select-none"
-              style={{
-                aspectRatio: `${videoConfig.outputWidth} / ${videoConfig.outputHeight}`,
-                backgroundColor: videoConfig.backgroundColor || '#000000',
-                maxHeight: '480px',
-              }}
-            >
+          {/* Master Video Preview Container (Aspect Ratio Dinâmico com Formatação 9:16, 1:1, 4:3) */}
+          <div className="w-full flex items-center justify-center min-h-[340px] max-h-[500px] p-2 bg-zinc-950/80 rounded-2xl border border-zinc-800/80 shadow-inner">
+            <PreviewErrorBoundary>
+              <div
+                className="relative border border-zinc-800 rounded-xl overflow-hidden shadow-2xl flex items-center justify-center transition-all select-none"
+                style={{
+                  aspectRatio: `${previewConfig.outputWidth} / ${previewConfig.outputHeight}`,
+                  maxHeight: '460px',
+                  maxWidth: '100%',
+                  width: `min(100%, calc(460px * ${previewConfig.outputWidth} / ${previewConfig.outputHeight}))`,
+                  backgroundColor: previewConfig.backgroundColor || '#000000',
+                }}
+              >
             {currentVideo ? (
               <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
                 {!videoPreviewError && liveChannel ? (
@@ -553,18 +636,20 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     src={`/api/live/${encodeURIComponent(liveChannel)}/media?v=${currentVideo.id}`}
                     poster={currentVideo.thumbnailLink}
                     playsInline
-                    muted={videoConfig.isMuted}
+                    muted={previewConfig.isMuted}
                     style={{
-                      objectFit: videoConfig.fillMode,
-                      objectPosition: `${videoConfig.alignX === 'left' ? '0%' : videoConfig.alignX === 'right' ? '100%' : '50%'} ${
-                        videoConfig.alignY === 'top' ? '0%' : videoConfig.alignY === 'bottom' ? '100%' : '50%'
+                      objectFit: previewConfig.fillMode,
+                      objectPosition: `${previewConfig.alignX === 'left' ? '0%' : previewConfig.alignX === 'right' ? '100%' : '50%'} ${
+                        previewConfig.alignY === 'top' ? '0%' : previewConfig.alignY === 'bottom' ? '100%' : '50%'
                       }`,
-                      transform: `scale(${videoConfig.zoom}) translate(${videoConfig.offsetX}px, ${videoConfig.offsetY}px)`,
+                      filter: configToCssFilter(previewConfig),
+                      imageRendering: previewConfig.imageRendering,
+                      transform: `scale(${previewConfig.zoom}) translate(${previewConfig.offsetX}px, ${previewConfig.offsetY}px)`,
                       transformOrigin: 'center center',
                       width: '100%',
                       height: '100%',
-                      padding: videoConfig.padding > 0 ? `${videoConfig.padding}px` : undefined,
-                      transition: 'transform 0.1s ease-out, object-position 0.1s ease-out',
+                      padding: previewConfig.padding > 0 ? `${previewConfig.padding}px` : undefined,
+                      transition: 'transform 0.1s ease-out, object-position 0.1s ease-out, filter 0.1s ease-out',
                     }}
                     className="w-full h-full select-none"
                     onTimeUpdate={(e) => {
@@ -575,9 +660,9 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                       }
                     }}
                     onEnded={() => {
-                      if (videoConfig.loopMode === 'playlist') {
+                      if (previewConfig.loopMode === 'playlist') {
                         playNext();
-                      } else if (videoConfig.loopMode === 'none') {
+                      } else if (previewConfig.loopMode === 'none') {
                         setIsPlaying(false);
                         pushState({ isPlaying: false });
                       }
@@ -593,15 +678,17 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                         src={currentVideo.thumbnailLink}
                         alt={currentVideo.name}
                         style={{
-                          objectFit: videoConfig.fillMode,
-                          objectPosition: `${videoConfig.alignX === 'left' ? '0%' : videoConfig.alignX === 'right' ? '100%' : '50%'} ${
-                            videoConfig.alignY === 'top' ? '0%' : videoConfig.alignY === 'bottom' ? '100%' : '50%'
+                          objectFit: previewConfig.fillMode,
+                          objectPosition: `${previewConfig.alignX === 'left' ? '0%' : previewConfig.alignX === 'right' ? '100%' : '50%'} ${
+                            previewConfig.alignY === 'top' ? '0%' : previewConfig.alignY === 'bottom' ? '100%' : '50%'
                           }`,
-                          transform: `scale(${videoConfig.zoom}) translate(${videoConfig.offsetX}px, ${videoConfig.offsetY}px)`,
+                          filter: configToCssFilter(previewConfig),
+                          imageRendering: previewConfig.imageRendering,
+                          transform: `scale(${previewConfig.zoom}) translate(${previewConfig.offsetX}px, ${previewConfig.offsetY}px)`,
                           transformOrigin: 'center center',
                           width: '100%',
                           height: '100%',
-                          padding: videoConfig.padding > 0 ? `${videoConfig.padding}px` : undefined,
+                          padding: previewConfig.padding > 0 ? `${previewConfig.padding}px` : undefined,
                         }}
                         className="w-full h-full select-none pointer-events-none"
                       />
@@ -638,7 +725,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 {/* ═══════ OVERLAYS & GUIAS EM TEMPO REAL NO PREVIEW ═══════ */}
 
                 {/* 1. Safe Area (Action Safe 93% + Title Safe 90% com Mira) */}
-                {videoConfig.showSafeArea && (
+                {previewConfig.showSafeArea && (
                   <div className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center">
                     {/* Action Safe (93%) */}
                     <div className="w-[93%] h-[93%] border border-cyan-400/60 border-dashed absolute flex items-center justify-center">
@@ -659,7 +746,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 )}
 
                 {/* 2. Grade de Terços (Rule of Thirds) */}
-                {videoConfig.showGrid && (
+                {previewConfig.showGrid && (
                   <div className="absolute inset-0 pointer-events-none z-30 grid grid-cols-3 grid-rows-3">
                     <div className="border-r border-b border-white/25" />
                     <div className="border-r border-b border-white/25" />
@@ -674,7 +761,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 )}
 
                 {/* 3. Timecode Overlay */}
-                {videoConfig.showTimecode && (
+                {previewConfig.showTimecode && (
                   <div className="absolute bottom-3 right-3 z-40 pointer-events-none bg-black/85 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/20 text-[11px] font-mono text-white shadow-xl flex items-center gap-1.5">
                     <Clock className="w-3 h-3 text-cyan-400" />
                     <span>{formatTimecode(previewTime)} / {formatTimecode(previewDuration)}</span>
@@ -682,7 +769,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 )}
 
                 {/* 4. Nome / Título do Vídeo Overlay */}
-                {videoConfig.showTitle && (
+                {previewConfig.showTitle && (
                   <div className="absolute top-3 right-3 z-40 pointer-events-none bg-black/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/20 text-xs font-medium text-white shadow-xl max-w-xs truncate flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
                     <span className="truncate">{currentVideo.name}</span>
@@ -691,9 +778,11 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
 
                 {/* 5. Live Indicator Corner */}
                 <div className="absolute top-3 left-3 z-40 pointer-events-none flex items-center gap-2 bg-black/80 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/10 text-xs text-white">
-                  <span className={`w-2 h-2 rounded-full ${isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                  <span className="font-semibold text-[11px] tracking-wide">{isPlaying ? 'AO VIVO / NO AR' : 'PREVIEW EM PAUSA'}</span>
-                  <span className="text-[10px] text-zinc-400 font-mono border-l border-zinc-700 pl-1.5">{videoConfig.aspectPreset}</span>
+                  <span className={`w-2 h-2 rounded-full ${hasPendingChanges ? 'bg-amber-400 animate-ping' : isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'}`} />
+                  <span className="font-semibold text-[11px] tracking-wide">
+                    {hasPendingChanges ? 'PREVIEW (NÃO TRANSMITIDO)' : isPlaying ? 'AO VIVO / NO AR' : 'PREVIEW EM PAUSA'}
+                  </span>
+                  <span className="text-[10px] text-zinc-400 font-mono border-l border-zinc-700 pl-1.5">{previewConfig.aspectPreset}</span>
                 </div>
               </div>
             ) : (
@@ -705,8 +794,9 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 </p>
               </div>
             )}
+              </div>
+            </PreviewErrorBoundary>
           </div>
-          </PreviewErrorBoundary>
 
           {/* Master Playout Controls */}
           <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 flex flex-col gap-3 backdrop-blur-sm">
@@ -801,6 +891,17 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     <span>Sequencial</span>
                   )}
                 </button>
+
+                {hasPendingChanges && (
+                  <button
+                    onClick={handleApplyToLive}
+                    className="cursor-pointer px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-600/30 transition-all active:scale-[0.98] animate-pulse"
+                    title="Aprovar os ajustes de vídeo do preview e enviar ao vivo para o OBS"
+                  >
+                    <Zap className="w-3.5 h-3.5 fill-current" />
+                    <span>Aplicar no Ao Vivo ({pendingChangesList.length})</span>
+                  </button>
+                )}
               </div>
 
               {/* Audio Controls */}
@@ -859,7 +960,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
 
               <button
                 onClick={() => setActiveRightTab('settings')}
-                className={`cursor-pointer flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                className={`cursor-pointer flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all relative ${
                   activeRightTab === 'settings'
                     ? 'bg-blue-600/30 text-blue-200 shadow-md shadow-blue-900/20 border border-blue-500/40'
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
@@ -867,15 +968,25 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               >
                 <Sliders className="w-3.5 h-3.5 text-blue-400" />
                 <span>Ajustes de Vídeo</span>
+                {hasPendingChanges && (
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                )}
               </button>
             </div>
           </div>
 
           {activeRightTab === 'settings' ? (
             <StudioSettingsPanel
-              config={videoConfig}
+              config={previewConfig}
+              liveConfig={liveConfig}
+              hasPendingChanges={hasPendingChanges}
+              pendingChangesList={pendingChangesList}
+              autoApplyToLive={autoApplyToLive}
+              onToggleAutoApply={setAutoApplyToLive}
+              onApplyToLive={handleApplyToLive}
+              onDiscardPreview={handleDiscardPreviewChanges}
               onChange={(next) => {
-                setVideoConfig(next);
+                setPreviewConfig(next);
                 setIsMuted(next.isMuted);
                 setVolume(next.volume);
                 setPlaybackMode(
@@ -885,25 +996,35 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     ? 'loop-playlist'
                     : 'sequential',
                 );
-                pushState({
-                  videoConfig: next,
-                  isMuted: next.isMuted,
-                  volume: next.volume,
-                  isLooping: next.loopMode === 'single',
-                });
+                if (autoApplyToLive) {
+                  setLiveConfig(next);
+                  saveStudioConfig(next);
+                  pushState({
+                    videoConfig: next,
+                    isMuted: next.isMuted,
+                    volume: next.volume,
+                    isLooping: next.loopMode === 'single',
+                  });
+                }
               }}
               onReset={() => {
-                setVideoConfig(DEFAULT_STUDIO_CONFIG);
-                setIsMuted(DEFAULT_STUDIO_CONFIG.isMuted);
-                setVolume(DEFAULT_STUDIO_CONFIG.volume);
-                setPlaybackMode('loop-single');
-                pushState({
-                  videoConfig: DEFAULT_STUDIO_CONFIG,
-                  isMuted: DEFAULT_STUDIO_CONFIG.isMuted,
-                  volume: DEFAULT_STUDIO_CONFIG.volume,
-                  isLooping: true,
-                });
-                showToast('Ajustes restaurados para o padrão Full HD 16:9');
+                setPreviewConfig(DEFAULT_STUDIO_CONFIG);
+                if (autoApplyToLive) {
+                  setLiveConfig(DEFAULT_STUDIO_CONFIG);
+                  saveStudioConfig(DEFAULT_STUDIO_CONFIG);
+                  setIsMuted(DEFAULT_STUDIO_CONFIG.isMuted);
+                  setVolume(DEFAULT_STUDIO_CONFIG.volume);
+                  setPlaybackMode('loop-single');
+                  pushState({
+                    videoConfig: DEFAULT_STUDIO_CONFIG,
+                    isMuted: DEFAULT_STUDIO_CONFIG.isMuted,
+                    volume: DEFAULT_STUDIO_CONFIG.volume,
+                    isLooping: true,
+                  });
+                  showToast('Ajustes restaurados para o padrão Full HD 16:9 no Ao Vivo');
+                } else {
+                  showToast('Ajustes restaurados no Preview. Clique em "Aplicar no Ao Vivo" para transmitir.');
+                }
               }}
             />
           ) : (

@@ -18,6 +18,8 @@ import {
   Type,
   Shield,
   Palette,
+  Check,
+  Radio,
 } from 'lucide-react';
 import {
   type StudioVideoConfig,
@@ -28,17 +30,31 @@ import {
 
 interface StudioSettingsPanelProps {
   config: StudioVideoConfig;
+  liveConfig?: StudioVideoConfig;
   onChange: (config: StudioVideoConfig) => void;
   onApplyPreset?: (preset: StudioPreset) => void;
   onReset?: () => void;
+  onApplyToLive?: () => void;
+  onDiscardPreview?: () => void;
+  hasPendingChanges?: boolean;
+  pendingChangesList?: string[];
+  autoApplyToLive?: boolean;
+  onToggleAutoApply?: (val: boolean) => void;
 }
 
 type SectionId = 'saida' | 'enquadramento' | 'audio' | 'reproducao' | 'overlays';
 
 export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
   config,
+  liveConfig,
   onChange,
   onReset,
+  onApplyToLive,
+  onDiscardPreview,
+  hasPendingChanges = false,
+  pendingChangesList = [],
+  autoApplyToLive = false,
+  onToggleAutoApply,
 }) => {
   const [openSections, setOpenSections] = useState<Set<SectionId>>(
     new Set(['saida', 'enquadramento', 'overlays']),
@@ -179,11 +195,23 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
           <div>
             <h3 className="text-xs font-semibold text-zinc-100 flex items-center gap-2">
               Ajustes de Vídeo
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Ao Vivo
-              </span>
+              {hasPendingChanges ? (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
+                  Preview
+                </span>
+              ) : (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  Ao Vivo
+                </span>
+              )}
             </h3>
-            <p className="text-[10px] text-zinc-400">Preview instantâneo das configurações antes do ar</p>
+            <p className="text-[10px] text-zinc-400">
+              {hasPendingChanges
+                ? 'Modificações ativas no Preview (aguardando aprovação)'
+                : 'Preview instantâneo sincronizado com o OBS'}
+            </p>
           </div>
         </div>
 
@@ -196,6 +224,94 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
           <RotateCcw className="w-3 h-3" />
           <span>Resetar</span>
         </button>
+      </div>
+
+      {/* ⚡ BROADCAST APPROVAL BAR (PREVIEW -> AO VIVO OBS) */}
+      <div
+        className={`p-3 border-b transition-colors ${
+          hasPendingChanges
+            ? 'bg-amber-950/40 border-amber-500/40'
+            : 'bg-zinc-950/50 border-zinc-800/80'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                hasPendingChanges ? 'bg-amber-400 animate-ping' : 'bg-emerald-400'
+              }`}
+            />
+            <span className="text-xs font-semibold text-zinc-100">
+              {hasPendingChanges ? 'Ajustes no Preview' : 'Ao Vivo Sincronizado'}
+            </span>
+            {hasPendingChanges && (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                {pendingChangesList.length} alteraç{pendingChangesList.length === 1 ? 'ão' : 'ões'}
+              </span>
+            )}
+          </div>
+
+          {onToggleAutoApply && (
+            <label className="flex items-center gap-1.5 text-[10px] text-zinc-400 cursor-pointer select-none hover:text-zinc-200">
+              <input
+                type="checkbox"
+                checked={autoApplyToLive}
+                onChange={(e) => onToggleAutoApply(e.target.checked)}
+                className="rounded accent-emerald-500 cursor-pointer"
+              />
+              <span>Modo direto</span>
+            </label>
+          )}
+        </div>
+
+        {hasPendingChanges ? (
+          <div className="space-y-2">
+            <p className="text-[11px] text-amber-200/90 leading-tight">
+              Ajustes visíveis no <strong>Preview</strong>. Clique no botão abaixo para aplicar no <strong>Ao Vivo (OBS)</strong>:
+            </p>
+            {pendingChangesList.length > 0 && (
+              <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto py-0.5">
+                {pendingChangesList.map((ch, idx) => (
+                  <span
+                    key={idx}
+                    className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-900/90 text-amber-300 border border-amber-500/30"
+                  >
+                    {ch}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onApplyToLive}
+                className="cursor-pointer flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] text-white text-xs font-bold shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 transition-all animate-pulse"
+              >
+                <Zap className="w-4 h-4 fill-current" />
+                <span>Aplicar no Ao Vivo</span>
+              </button>
+
+              {onDiscardPreview && (
+                <button
+                  type="button"
+                  onClick={onDiscardPreview}
+                  className="cursor-pointer py-2 px-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium border border-zinc-700 transition-colors"
+                  title="Reverter ajustes do preview para a versão ativa no ar"
+                >
+                  Descartar
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between text-[11px] text-zinc-400">
+            <span className="flex items-center gap-1.5 text-emerald-400">
+              <Check className="w-3.5 h-3.5" />
+              <span>Transmissão e Preview em sincronia</span>
+            </span>
+            <span className="font-mono text-[10px] text-zinc-500">{config.aspectPreset}</span>
+          </div>
+        )}
       </div>
 
       <div className="p-2 space-y-1.5 max-h-[calc(100vh-270px)] overflow-y-auto">
@@ -707,6 +823,20 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Sticky Action Footer when pending */}
+      {hasPendingChanges && onApplyToLive && (
+        <div className="p-2.5 border-t border-amber-500/30 bg-amber-950/60 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onApplyToLive}
+            className="cursor-pointer w-full py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] text-white text-xs font-bold shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition-all"
+          >
+            <Zap className="w-3.5 h-3.5 fill-current" />
+            <span>Aprovar & Transmitir para o Ao Vivo</span>
+          </button>
+        </div>
+      )}
 
       {/* Footer */}
       <div className="px-3 py-2 border-t border-zinc-800 bg-zinc-950/70 flex items-center justify-between text-[10px] text-zinc-500">

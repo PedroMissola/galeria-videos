@@ -137,20 +137,66 @@ export function computeVideoSpecs(
       (height >= 680 && height < 1000) ||
       (width >= 1200 && width < 1900 && !isUltrawide));
 
-  // Vertical format is disabled as worship background videos are widescreen (16:9 or ultrawide)
-  const isVertical = false;
+  // 9:16 Vertical, 1:1 Quadrado, 4:3 Standard & Ultrawide detection
+  const isVerticalByName =
+    lowerName.includes('9-16') ||
+    lowerName.includes('9_16') ||
+    lowerName.includes('9x16') ||
+    lowerName.includes('vertical') ||
+    lowerName.includes('portrait') ||
+    lowerName.includes('shorts') ||
+    lowerName.includes('reels') ||
+    lowerName.includes('tiktok') ||
+    lowerName.includes('1080x1920');
+
+  const isSquareByName =
+    lowerName.includes('1-1') ||
+    lowerName.includes('1_1') ||
+    lowerName.includes('1x1') ||
+    lowerName.includes('quadrado') ||
+    lowerName.includes('square') ||
+    lowerName.includes('1080x1080');
+
+  const is4_3ByName =
+    lowerName.includes('4-3') ||
+    lowerName.includes('4_3') ||
+    lowerName.includes('4x3') ||
+    lowerName.includes('1440x1080') ||
+    lowerName.includes('standard');
+
+  const isVertical = isVerticalByName || (width > 0 && height > 0 && aspectRatio <= 0.85);
+  const isSquare = isSquareByName || (width > 0 && height > 0 && Math.abs(aspectRatio - 1.0) < 0.12 && !isVertical);
+  const is4_3 = is4_3ByName || (width > 0 && height > 0 && Math.abs(aspectRatio - 1.333) < 0.12 && !isVertical && !isSquare);
 
   let resolutionLabel = 'HD';
-  if (is4K) resolutionLabel = '4K UHD';
+  if (isVertical) {
+    if (height >= 2000) resolutionLabel = '4K Vertical (9:16)';
+    else if (height >= 1400) resolutionLabel = '1080p Vertical (9:16)';
+    else if (height >= 1000) resolutionLabel = '720p Vertical (9:16)';
+    else resolutionLabel = 'Vertical (9:16)';
+  } else if (isSquare) {
+    if (width >= 1000) resolutionLabel = '1080p Quadrado (1:1)';
+    else resolutionLabel = 'Quadrado (1:1)';
+  } else if (is4_3) {
+    if (height >= 1000) resolutionLabel = '1080p (4:3)';
+    else if (height >= 700) resolutionLabel = '720p (4:3)';
+    else resolutionLabel = 'Standard (4:3)';
+  } else if (is4K) resolutionLabel = '4K UHD';
   else if (is1440p) resolutionLabel = '1440p 2K';
   else if (is1080p) resolutionLabel = '1080p FHD';
   else if (is720p) resolutionLabel = '720p HD';
   else if (width > 0 && height > 0) resolutionLabel = `${width}x${height}`;
 
   let aspectRatioLabel = '16:9 Widescreen';
-  if (isUltrawide) {
+  if (isVertical) {
+    aspectRatioLabel = '9:16 Vertical';
+  } else if (isSquare) {
+    aspectRatioLabel = '1:1 Quadrado';
+  } else if (is4_3) {
+    aspectRatioLabel = '4:3 Standard';
+  } else if (isUltrawide) {
     aspectRatioLabel = aspectRatio >= 3.2 ? '32:9 Super Ultra' : '21:9 Ultrawide';
-  } else if (width > 0 && height > 0 && Math.abs(aspectRatio - 1.777) < 0.2) {
+  } else if (width > 0 && height > 0 && Math.abs(aspectRatio - 1.777) < 0.25) {
     aspectRatioLabel = '16:9 Widescreen';
   }
 

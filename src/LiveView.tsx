@@ -179,9 +179,20 @@ export function LiveView() {
 
   return (
     <div
-      className="relative w-screen h-screen m-0 p-0 overflow-hidden select-none"
+      className="relative w-screen h-screen m-0 p-0 overflow-hidden select-none flex items-center justify-center"
       style={{ backgroundColor: activeConfig.backgroundColor || '#000000' }}
     >
+      <div
+        className="relative overflow-hidden flex items-center justify-center"
+        style={{
+          aspectRatio: `${activeConfig.outputWidth} / ${activeConfig.outputHeight}`,
+          width: '100%',
+          height: '100%',
+          maxWidth: `calc(100vh * ${activeConfig.outputWidth} / ${activeConfig.outputHeight})`,
+          maxHeight: `calc(100vw * ${activeConfig.outputHeight} / ${activeConfig.outputWidth})`,
+          backgroundColor: activeConfig.backgroundColor || '#000000',
+        }}
+      >
       <video
         ref={videoRef}
         autoPlay
@@ -254,6 +265,7 @@ export function LiveView() {
           🎬 {state.name}
         </div>
       )}
+      </div>
 
       {/* Browser audio autoplay unlock banner */}
       {audioBlocked && (

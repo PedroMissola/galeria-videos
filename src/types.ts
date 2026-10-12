@@ -11,6 +11,9 @@ export type ResolutionCategory =
   | 'ULTRAWIDE'
   | 'SUPER_ULTRAWIDE'
   | 'TRIPLE_ULTRAWIDE'
+  | '9:16'
+  | '1:1'
+  | '4:3'
   | 'ultrawide'
   | '4k'
   | '1440p'
@@ -48,6 +51,8 @@ export interface DriveVideo {
   is1080p: boolean;
   is720p: boolean;
   isVertical: boolean;
+  isSquare?: boolean;
+  is4_3?: boolean;
   durationSeconds: number;
   durationFormatted: string;
   sizeFormatted: string;

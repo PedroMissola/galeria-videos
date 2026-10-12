@@ -43,10 +43,16 @@ export function getPipelineResolution(v: DriveVideo): string {
     if (r.startsWith('4K')) return '4K';
     if (r.includes('SUPERWIDE')) return 'SUPER_ULTRAWIDE';
     if (r.includes('WIDE')) return 'ULTRAWIDE';
+    if (r.includes('9:16') || r.includes('9-16') || r.includes('VERTICAL')) return '9:16';
+    if (r.includes('1:1') || r.includes('1-1') || r.includes('QUADRADO')) return '1:1';
+    if (r.includes('4:3') || r.includes('4-3')) return '4:3';
     return r;
   }
 
-  // Fallback para flags booleanas
+  // Fallback para flags booleanas e aspect ratio
+  if (v.isVertical || v.aspectRatioLabel?.includes('9:16')) return '9:16';
+  if (v.isSquare || v.aspectRatioLabel?.includes('1:1')) return '1:1';
+  if (v.is4_3 || v.aspectRatioLabel?.includes('4:3')) return '4:3';
   if (v.isUltrawide) return 'ULTRAWIDE';
   if (v.is4K) return '4K';
   if (v.is1080p) return '1080P';
