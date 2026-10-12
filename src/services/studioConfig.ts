@@ -92,6 +92,29 @@ export const DEFAULT_STUDIO_CONFIG: StudioVideoConfig = {
   backgroundColor: '#000000',
 };
 
+export const ASPECT_PRESET_DIMENSIONS: Record<
+  string,
+  { width: number; height: number; label: string; desc: string }
+> = {
+  '16:9': { width: 1920, height: 1080, label: '16:9 Widescreen', desc: 'Padrão Full HD (1920×1080)' },
+  '21:9': { width: 2560, height: 1080, label: '21:9 Ultrawide', desc: 'Monitores ultrawide e templos (2560×1080)' },
+  '32:9': { width: 3840, height: 1080, label: '32:9 Super Ultrawide', desc: 'Paredes de LED triplas / panorâmico (3840×1080)' },
+  '4:3': { width: 1440, height: 1080, label: '4:3 Standard', desc: 'Formato clássico / projetores (1440×1080)' },
+  '1:1': { width: 1080, height: 1080, label: '1:1 Quadrado', desc: 'Retorno de palco / totens quadrados (1080×1080)' },
+  '9:16': { width: 1080, height: 1920, label: '9:16 Vertical', desc: 'Totens verticais / modo retrato (1080×1920)' },
+};
+
+export function formatTimecode(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export interface StudioPreset {
   id: string;
   name: string;
