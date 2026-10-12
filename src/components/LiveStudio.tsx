@@ -44,6 +44,74 @@ import {
   DEFAULT_STUDIO_CONFIG,
 } from '../services/studioConfig';
 
+// Polyfill safeguard: strip obsolete powerPreference from WebGPU/WebGL adapter requests
+if (typeof window !== 'undefined') {
+  try {
+    const navAny = navigator as any;
+    if (navAny?.gpu && typeof navAny.gpu.requestAdapter === 'function') {
+      const origGpuAdapter = navAny.gpu.requestAdapter.bind(navAny.gpu);
+      navAny.gpu.requestAdapter = function (options?: any) {
+        if (options && typeof options === 'object' && 'powerPreference' in options) {
+          const { powerPreference, ...safeOptions } = options;
+          return origGpuAdapter(safeOptions).catch(() => null);
+        }
+        return origGpuAdapter(options).catch(() => null);
+      };
+    }
+  } catch {}
+}
+
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error?: Error;
+}
+
+export class PreviewErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  constructor(props: ErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.warn('[PreviewErrorBoundary] Exceção capturada:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="w-full min-h-[300px] flex flex-col items-center justify-center p-6 bg-zinc-950 border border-amber-600/50 rounded-2xl text-center gap-3 select-none">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center text-lg">
+            ⚠️
+          </div>
+          <h4 className="text-sm font-semibold text-zinc-100">
+            Seu navegador não suporta reprodução de vídeo por hardware
+          </h4>
+          <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
+            A aceleração gráfica ou os adaptadores WebGL estão indisponíveis no momento.
+            O preview de vídeo continuará sendo executado em modo básico de compatibilidade de software.
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false })}
+            className="cursor-pointer px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors"
+          >
+            Tentar Restaurar Visualização
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 interface LiveStudioProps {
   playlist: DriveVideo[];
   onUpdatePlaylist: (newPlaylist: DriveVideo[]) => void;
@@ -81,6 +149,36 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   const [previewTime, setPreviewTime] = useState(0);
   const [previewDuration, setPreviewDuration] = useState(0);
   const [videoPreviewError, setVideoPreviewError] = useState(false);
+  const [hardwareVideoError, setHardwareVideoError] = useState<string | null>(null);
+
+  // Probe WebGL / Hardware Adapter availability gracefully without obsolete powerPreference
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined') return;
+      const testCanvas = document.createElement('canvas');
+      // Pass clean options without powerPreference to prevent violations
+      const gl =
+        testCanvas.getContext('webgl', { preserveDrawingBuffer: false }) ||
+        testCanvas.getContext('experimental-webgl');
+
+      if (!gl) {
+        setHardwareVideoError(
+          'Seu navegador não suporta reprodução de vídeo por hardware ou aceleração gráfica. O preview será executado em modo de compatibilidade.',
+        );
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || err);
+      if (msg.includes('No available adapters') || msg.includes('adapter')) {
+        setHardwareVideoError(
+          'Seu navegador não suporta reprodução de vídeo por hardware (No available adapters). O sistema continuará em modo de compatibilidade.',
+        );
+      } else {
+        setHardwareVideoError(
+          'Seu navegador não suporta aceleração gráfica por hardware. Executando em modo de compatibilidade.',
+        );
+      }
+    }
+  }, []);
 
   // Sync preview video element with playback and config changes
   useEffect(() => {
@@ -425,15 +523,27 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
             )}
           </div>
 
-          {/* Master Video Preview Container (Aspect Ratio Dinâmico) */}
-          <div
-            className="relative border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl flex items-center justify-center transition-all mx-auto w-full select-none"
-            style={{
-              aspectRatio: `${videoConfig.outputWidth} / ${videoConfig.outputHeight}`,
-              backgroundColor: videoConfig.backgroundColor || '#000000',
-              maxHeight: '480px',
-            }}
-          >
+          {/* Hardware acceleration / WebGL warning banner if unavailable */}
+          {hardwareVideoError && (
+            <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5 shadow-sm">
+              <span className="text-sm mt-0.5">⚠️</span>
+              <div>
+                <p className="font-semibold text-amber-100">Aviso de Renderização por Hardware</p>
+                <p className="text-[11px] text-amber-200/90 mt-0.5">{hardwareVideoError}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Master Video Preview Container (Aspect Ratio Dinâmico com Error Boundary) */}
+          <PreviewErrorBoundary>
+            <div
+              className="relative border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl flex items-center justify-center transition-all mx-auto w-full select-none"
+              style={{
+                aspectRatio: `${videoConfig.outputWidth} / ${videoConfig.outputHeight}`,
+                backgroundColor: videoConfig.backgroundColor || '#000000',
+                maxHeight: '480px',
+              }}
+            >
             {currentVideo ? (
               <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
                 {!videoPreviewError && liveChannel ? (
@@ -596,6 +706,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               </div>
             )}
           </div>
+          </PreviewErrorBoundary>
 
           {/* Master Playout Controls */}
           <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 flex flex-col gap-3 backdrop-blur-sm">

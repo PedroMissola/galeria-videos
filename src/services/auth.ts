@@ -191,8 +191,28 @@ function setSession(token: string, expiresInSec: number, user: AppUser) {
   });
 }
 
+// Track if session expired during silent refresh to show banner on login screen
+let sessionExpiredReason: string | null = null;
+
+export function getSessionExpiredReason(): string | null {
+  return sessionExpiredReason;
+}
+
+export function clearSessionExpiredReason(): void {
+  sessionExpiredReason = null;
+}
+
+function handleSilentRefreshFailure() {
+  if (currentUser) {
+    sessionExpiredReason = 'Sua sessão expirou. Conecte-se novamente com o Google para renovar o acesso.';
+    // Automatically redirect to login screen by ending session
+    logout();
+  }
+}
+
 /**
  * Silent token refresh without showing a popup to the user (uses prompt: '')
+ * If refresh fails, it automatically redirects to the login screen with a clear notification.
  */
 export async function silentTokenRefresh(): Promise<string | null> {
   if (isRefreshingSilently) return driveToken?.token ?? null;
@@ -203,7 +223,10 @@ export async function silentTokenRefresh(): Promise<string | null> {
     await loadGsiScript();
 
     const google = (window as any).google;
-    if (!google?.accounts?.oauth2) return null;
+    if (!google?.accounts?.oauth2) {
+      handleSilentRefreshFailure();
+      return null;
+    }
 
     return await new Promise<string | null>((resolve) => {
       try {
@@ -212,6 +235,7 @@ export async function silentTokenRefresh(): Promise<string | null> {
           scope: SCOPES,
           callback: async (tokenResponse: any) => {
             if (tokenResponse.error || !tokenResponse.access_token) {
+              handleSilentRefreshFailure();
               resolve(null);
               return;
             }
@@ -239,24 +263,30 @@ export async function silentTokenRefresh(): Promise<string | null> {
             }
 
             if (user) {
+              sessionExpiredReason = null;
               setSession(nextToken, expiresIn, user);
               resolve(nextToken);
             } else {
+              handleSilentRefreshFailure();
               resolve(null);
             }
           },
           error_callback: () => {
+            handleSilentRefreshFailure();
             resolve(null);
           },
         });
 
-        // Request token silently without prompt dialog
+        // Request token silently without prompt dialog.
+        // We rely exclusively on the tokenClient Promise callback, avoiding COOP window.closed issues.
         tokenClient.requestAccessToken({ prompt: '' });
       } catch (err) {
+        handleSilentRefreshFailure();
         resolve(null);
       }
     });
   } catch {
+    handleSilentRefreshFailure();
     return null;
   } finally {
     isRefreshingSilently = false;
@@ -330,6 +360,7 @@ export async function googleSignIn(): Promise<{ user: AppUser; accessToken: stri
               picture: profile.picture,
             };
 
+            clearSessionExpiredReason();
             setSession(accessToken, expiresIn, user);
             resolve({ user, accessToken });
           } catch (err) {
@@ -341,7 +372,9 @@ export async function googleSignIn(): Promise<{ user: AppUser; accessToken: stri
         },
       });
 
-      tokenClient.requestAccessToken({ prompt: '' });
+      // Use prompt: 'consent' for explicit and reliable authentication flow
+      // We rely on the tokenClient Promise callback, avoiding window.closed cross-origin inspection
+      tokenClient.requestAccessToken({ prompt: 'consent' });
     } catch (err) {
       reject(err);
     }

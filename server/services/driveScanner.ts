@@ -217,14 +217,19 @@ export async function scanDriveFolderDelegated(
   sub: string,
   accessToken: string,
   rootFolderId: string,
+  signal?: AbortSignal,
 ) {
   const startTime = Date.now();
   logger.info('Starting delegated drive scan', { sub, rootFolderId });
 
+  if (signal?.aborted) {
+    throw new Error('AbortError: Scan aborted by timeout');
+  }
+
   // 1. Fetch root folder info
   const rootMetaRes = await fetch(
     `${DRIVE_API_BASE}/files/${rootFolderId}?fields=id,name,parents&supportsAllDrives=true`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
+    { headers: { Authorization: `Bearer ${accessToken}` }, signal },
   );
 
   let rootFolderName = 'FUNDOS';
@@ -260,7 +265,11 @@ export async function scanDriveFolderDelegated(
         query,
       )}&fields=nextPageToken,files(id,name,parents)&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`;
 
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (signal?.aborted) {
+        throw new Error('AbortError: Scan aborted by timeout');
+      }
+
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, signal });
       if (!res.ok) {
         logger.warn('Failed listing subfolder batch', { status: res.status });
         break;
@@ -322,7 +331,11 @@ export async function scanDriveFolderDelegated(
         fields,
       )}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`;
 
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (signal?.aborted) {
+        throw new Error('AbortError: Scan aborted by timeout');
+      }
+
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, signal });
       if (!res.ok) {
         logger.warn('Failed fetching video chunk', { status: res.status });
         break;

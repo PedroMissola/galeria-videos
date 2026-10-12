@@ -1,5 +1,6 @@
 import React from 'react';
 import { Film, Monitor, Layers, Sparkles, FolderTree, ShieldCheck } from 'lucide-react';
+import { getSessionExpiredReason } from '../services/auth';
 
 interface LoginViewProps {
   onSignIn: () => void;
@@ -47,9 +48,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSignIn, isLoading, error
           Sua biblioteca de <span className="bg-gradient-to-r from-blue-400 via-indigo-300 to-sky-300 bg-clip-text text-transparent">Fundos em Vídeo</span> em um só lugar.
         </h2>
 
-        <p className="text-base md:text-lg text-zinc-400 max-w-2xl mb-10 leading-relaxed">
-          Acesse instantaneamente todos os vídeos da sua pasta <strong className="text-zinc-200">FUNDOS</strong> no Google Drive. Filtre por proporções <strong className="text-zinc-200">Ultrawide (21:9)</strong>, resoluções <strong className="text-zinc-200">4K UHD</strong>, <strong className="text-zinc-200">1080p</strong> e subpastas em uma interface minimalista de carregamento ultrarrápido.
-        </p>
+        {/* Session expired banner if silent refresh failed */}
+        {getSessionExpiredReason() && (
+          <div className="mb-6 px-4 py-3 rounded-xl bg-amber-950/70 border border-amber-500/70 text-amber-200 text-sm max-w-md w-full text-left flex items-start gap-3 shadow-lg">
+            <span className="text-lg leading-none mt-0.5">⚠️</span>
+            <div>
+              <p className="font-semibold text-amber-100">Sessão Expirada</p>
+              <p className="text-xs text-amber-200/90 mt-0.5">{getSessionExpiredReason()}</p>
+            </div>
+          </div>
+        )}
 
         {/* Error message if any */}
         {error && (

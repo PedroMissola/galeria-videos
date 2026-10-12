@@ -58,6 +58,28 @@ app.use((req, res, next) => {
   next();
 });
 
+// Timeout middleware: add timeout headers and connection limit to avoid hanging requests
+app.use((req, res, next) => {
+  res.setHeader('Keep-Alive', 'timeout=35, max=1000');
+
+  // Skip long-running video streaming and download proxy endpoints
+  if (req.path.includes('/media') || req.path.includes('/download')) {
+    return next();
+  }
+
+  // Abort hanging API requests after 35 seconds
+  req.setTimeout(35000, () => {
+    if (!res.headersSent) {
+      res.status(408).json({
+        error: 'Request Timeout',
+        message: 'A requisição excedeu o tempo limite do servidor (35s).',
+      });
+    }
+  });
+
+  next();
+});
+
 // Health check routes (unauthenticated)
 app.use('/api/health', healthRouter);
 
@@ -107,6 +129,11 @@ const server = app.listen(port, host, () => {
   // Iniciar o agendador automático noturno do pipeline (00:00)
   startPipelineScheduler();
 });
+
+// Configure server connection timeouts to avoid hanging requests
+server.timeout = 60000;
+server.keepAliveTimeout = 35000;
+server.headersTimeout = 40000;
 
 // Graceful shutdown
 let isShuttingDown = false;

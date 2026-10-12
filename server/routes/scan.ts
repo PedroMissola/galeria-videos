@@ -6,7 +6,7 @@ import { logger } from '../logger.js';
 const router = Router();
 router.use(requireAuth);
 
-// POST /api/scan — delegated drive scanning executed on backend
+// POST /api/scan — delegated drive scanning executed on backend with 30-second timeout
 router.post('/', async (req: AuthedRequest, res) => {
   const sub = req.user!.sub;
   const accessToken = req.accessToken || req.body?.accessToken;
@@ -20,10 +20,36 @@ router.post('/', async (req: AuthedRequest, res) => {
     return res.status(400).json({ error: 'Missing rootFolderId parameter' });
   }
 
+  const timeoutMs = 30000; // 30s timeout limit
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
   try {
-    const summary = await scanDriveFolderDelegated(sub, accessToken, rootFolderId);
+    const summary = await scanDriveFolderDelegated(sub, accessToken, rootFolderId, controller.signal);
+    clearTimeout(timer);
     res.json(summary);
-  } catch (err) {
+  } catch (err: any) {
+    clearTimeout(timer);
+
+    const isTimeout =
+      controller.signal.aborted ||
+      err?.name === 'AbortError' ||
+      err?.message?.includes('aborted') ||
+      err?.message?.includes('timeout') ||
+      err?.message?.includes('AbortError');
+
+    if (isTimeout) {
+      logger.warn('Delegated drive scan timed out after 30s', { sub, rootFolderId });
+      return res.status(408).json({
+        error: 'Tempo limite esgotado (Timeout de 30s) na varredura do Google Drive',
+        code: 'SCAN_TIMEOUT',
+        details:
+          'A pasta FUNDOS é extensa e a resposta do Google Drive excedeu o limite de 30 segundos. O sistema manterá os vídeos do cache local e tentará novamente.',
+      });
+    }
+
     logger.error('Error during delegated drive scan', {
       sub,
       error: (err as Error).message,

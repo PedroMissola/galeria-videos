@@ -78,7 +78,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
       await downloadOriginalLosslessFile(video, accessToken);
     } catch (err) {
       console.warn('Erro ao baixar vídeo do card via API, tentando fallback direto:', err);
-      window.open(`https://drive.usercontent.google.com/download?id=${video.id}&export=download&authuser=0`, '_blank');
+      window.open(
+        `https://drive.usercontent.google.com/download?id=${video.id}&export=download&authuser=0`,
+        '_blank',
+        'noopener,noreferrer',
+      );
     } finally {
       setIsCardDownloading(false);
     }
@@ -87,7 +91,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const handleDriveView = (e: React.MouseEvent) => {
     e.stopPropagation();
     const link = video.webViewLink || `https://drive.google.com/file/d/${video.id}/view`;
-    window.open(link, '_blank');
+    window.open(link, '_blank', 'noopener,noreferrer');
   };
 
   // Badge styling based on Pipeline format / resolution

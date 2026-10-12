@@ -68,21 +68,50 @@ export const api = {
     if (!res.ok) throw new Error('Falha ao salvar cache no servidor.');
   },
 
-  async scanDrive(rootFolderId: string): Promise<{
+  async scanDrive(
+    rootFolderId: string,
+    maxRetries = 3,
+    initialDelayMs = 1500,
+  ): Promise<{
     ok: boolean;
     videoCount: number;
     folderCount: number;
     durationMs: number;
   }> {
-    const res = await authed('/api/scan', {
-      method: 'POST',
-      body: JSON.stringify({ rootFolderId }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Falha na varredura' }));
-      throw new Error(err.error || 'Falha ao sincronizar pasta com o servidor');
+    let attempt = 0;
+    let delay = initialDelayMs;
+
+    while (true) {
+      try {
+        const res = await authed('/api/scan', {
+          method: 'POST',
+          body: JSON.stringify({ rootFolderId }),
+        });
+
+        if (res.ok) {
+          return await res.json();
+        }
+
+        const status = res.status;
+        const isRetryable = status === 408 || status === 429 || status >= 500;
+
+        if (!isRetryable || attempt >= maxRetries) {
+          const err = await res.json().catch(() => ({ error: 'Falha na varredura' }));
+          throw new Error(err.error || `Falha na sincronização com o servidor (Status ${status})`);
+        }
+      } catch (err: any) {
+        if (attempt >= maxRetries) {
+          throw err;
+        }
+      }
+
+      attempt++;
+      console.info(
+        `[api/scan] Tentativa ${attempt}/${maxRetries} falhou. Aguardando ${delay}ms para retry com backoff exponencial...`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay *= 2; // Exponential backoff: 1.5s, 3s, 6s
     }
-    return res.json();
   },
 
   async getFavorites(): Promise<string[]> {
