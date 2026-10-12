@@ -6,6 +6,11 @@ export interface VideoMediaMetadata {
 
 export type ResolutionCategory =
   | 'all'
+  | '1080P'
+  | '4K'
+  | 'ULTRAWIDE'
+  | 'SUPER_ULTRAWIDE'
+  | 'TRIPLE_ULTRAWIDE'
   | 'ultrawide'
   | '4k'
   | '1440p'

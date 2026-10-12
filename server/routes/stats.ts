@@ -30,13 +30,53 @@ router.get('/', (req: AuthedRequest, res) => {
   const totalBytes = Number(row.total_bytes || 0);
   const totalSeconds = Number(row.total_seconds || 0);
 
+  const formatsRows = db
+    .prepare(
+      `SELECT
+         COALESCE(formato_resolucao, 'OUTRO') AS formato,
+         COUNT(*) AS count
+       FROM videos
+       WHERE user_id = ?
+       GROUP BY formato_resolucao
+       ORDER BY count DESC`,
+    )
+    .all(sub) as Array<{ formato: string; count: number }>;
+
+  const topNamesRows = db
+    .prepare(
+      `SELECT
+         nome_principal,
+         COUNT(*) AS count
+       FROM videos
+       WHERE user_id = ? AND nome_principal IS NOT NULL AND nome_principal != ''
+       GROUP BY nome_principal
+       ORDER BY count DESC
+       LIMIT 16`,
+    )
+    .all(sub) as Array<{ nome_principal: string; count: number }>;
+
+  const formatsMap: Record<string, number> = {};
+  for (const f of formatsRows) {
+    formatsMap[f.formato] = f.count;
+  }
+
   res.json({
     total: Number(row.total || 0),
     totalBytes,
     totalSizeFormatted: formatBytes(totalBytes),
     totalSeconds,
     totalDurationFormatted: formatDuration(totalSeconds),
+    // Formatos oficiais do novo Pipeline
+    pipelineFormats: formatsMap,
+    // Nomes mais recorrentes do novo Pipeline
+    topNames: topNamesRows.map((r) => ({ name: r.nome_principal, count: r.count })),
+    // Categorias legadas para compatibilidade
     categories: {
+      '1080P': formatsMap['1080P'] || Number(row.fhd || 0),
+      '4K': formatsMap['4K'] || Number(row.uhd_4k || 0),
+      ULTRAWIDE: formatsMap['ULTRAWIDE'] || Number(row.ultrawide || 0),
+      SUPER_ULTRAWIDE: formatsMap['SUPER_ULTRAWIDE'] || 0,
+      TRIPLE_ULTRAWIDE: formatsMap['TRIPLE_ULTRAWIDE'] || 0,
       ultrawide: Number(row.ultrawide || 0),
       uhd_4k: Number(row.uhd_4k || 0),
       qhd: Number(row.qhd || 0),

@@ -69,31 +69,47 @@ export const SearchSuggestions: React.FC<SearchSuggestionsProps> = ({
         });
       }
 
-      // Add popular resolution formats
+      // Add popular resolution formats from Pipeline
       quickItems.push(
         {
-          id: 'res-quick-ultrawide',
+          id: 'res-quick-1080p',
           type: 'resolution',
-          title: 'Ultrawide 21:9',
-          subtitle: 'Filtro para monitores ultrawide',
-          value: 'Ultrawide',
-          resolutionId: 'ultrawide',
+          title: '1080P Full HD',
+          subtitle: 'Vídeos em resolução 1080P',
+          value: '1080P',
+          resolutionId: '1080P',
         },
         {
           id: 'res-quick-4k',
           type: 'resolution',
-          title: '4K UHD (2160p)',
-          subtitle: 'Vídeos em altíssima definição',
+          title: '4K UHD',
+          subtitle: 'Vídeos em altíssima definição 4K',
           value: '4K',
-          resolutionId: '4k',
+          resolutionId: '4K',
         },
         {
-          id: 'res-quick-1080p',
+          id: 'res-quick-ultrawide',
           type: 'resolution',
-          title: '1080p Full HD',
-          subtitle: 'Vídeos Full HD padrão',
-          value: '1080p',
-          resolutionId: '1080p',
+          title: 'Ultrawide (21:9)',
+          subtitle: 'Formato Ultrawide do Pipeline',
+          value: 'Ultrawide',
+          resolutionId: 'ULTRAWIDE',
+        },
+        {
+          id: 'res-quick-super-ultrawide',
+          type: 'resolution',
+          title: 'Super Ultrawide (32:9)',
+          subtitle: 'Formato Super Ultrawide do Pipeline',
+          value: 'Super Ultrawide',
+          resolutionId: 'SUPER_ULTRAWIDE',
+        },
+        {
+          id: 'res-quick-triple-ultrawide',
+          type: 'resolution',
+          title: 'Triple Ultrawide (48:9)',
+          subtitle: 'Formato Triple Ultrawide do Pipeline',
+          value: 'Triple Ultrawide',
+          resolutionId: 'TRIPLE_ULTRAWIDE',
         }
       );
 
@@ -102,27 +118,26 @@ export const SearchSuggestions: React.FC<SearchSuggestionsProps> = ({
 
     const items: SearchSuggestionItem[] = [];
 
-    // 1. Tag / Theme matches (highest priority)
+    // 1. Tag / Theme matches (highest priority from Pipeline)
     for (const t of topTags) {
       if (t.tag.toLowerCase().includes(query)) {
         items.push({
           id: `tag-${t.tag}`,
           type: 'tag',
           title: t.tag,
-          subtitle: `${t.count} vídeos com este tema`,
+          subtitle: `${t.count} vídeos com este nome/projeto`,
           value: t.tag,
         });
       }
     }
 
-    // 2. Resolution matches
+    // 2. Resolution matches from Pipeline
     const resolutions: { id: ResolutionCategory; name: string }[] = [
-      { id: 'ultrawide', name: 'Ultrawide 21:9' },
-      { id: '4k', name: '4K UHD (3840x2160)' },
-      { id: '1440p', name: '1440p 2K QHD' },
-      { id: '1080p', name: '1080p Full HD' },
-      { id: '720p', name: '720p HD' },
-      { id: 'vertical', name: 'Vertical 9:16 (Shorts/Reels)' },
+      { id: '1080P', name: '1080P Full HD' },
+      { id: '4K', name: '4K UHD' },
+      { id: 'ULTRAWIDE', name: 'Ultrawide (21:9)' },
+      { id: 'SUPER_ULTRAWIDE', name: 'Super Ultrawide (32:9)' },
+      { id: 'TRIPLE_ULTRAWIDE', name: 'Triple Ultrawide (48:9)' },
     ];
 
     for (const r of resolutions) {

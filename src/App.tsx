@@ -10,6 +10,7 @@ import {
   groupVideosByCleanTheme,
   groupVideosByFolder,
   groupVideosByResolution,
+  getPipelineResolution,
   type VideoGroup,
 } from './services/tags';
 import type { DriveFolder, DriveVideo, ResolutionCategory, SortOption } from './types';
@@ -276,10 +277,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Resolution counts
+  // Resolution counts calculated directly from Pipeline formats
   const resolutionCounts = useMemo(() => {
     const counts: Record<ResolutionCategory, number> = {
       all: videos.length,
+      '1080P': 0,
+      '4K': 0,
+      'ULTRAWIDE': 0,
+      'SUPER_ULTRAWIDE': 0,
+      'TRIPLE_ULTRAWIDE': 0,
       ultrawide: 0,
       '4k': 0,
       '1440p': 0,
@@ -289,10 +295,18 @@ export default function App() {
     };
 
     for (const v of videos) {
+      const res = getPipelineResolution(v);
+      if (res === '1080P') counts['1080P']++;
+      else if (res === '4K') counts['4K']++;
+      else if (res === 'SUPER_ULTRAWIDE') counts['SUPER_ULTRAWIDE']++;
+      else if (res === 'TRIPLE_ULTRAWIDE') counts['TRIPLE_ULTRAWIDE']++;
+      else if (res === 'ULTRAWIDE') counts['ULTRAWIDE']++;
+
+      // Suporte legado
       if (v.isUltrawide) counts.ultrawide++;
       if (v.is4K) counts['4k']++;
-      if (v.is1440p) counts['1440p']++;
       if (v.is1080p) counts['1080p']++;
+      if (v.is1440p) counts['1440p']++;
       if (v.is720p) counts['720p']++;
       if (v.isVertical) counts.vertical++;
     }

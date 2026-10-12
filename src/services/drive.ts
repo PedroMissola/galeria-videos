@@ -568,34 +568,41 @@ export function filterAndSortVideos(
     filtered = filtered.filter((v) => favoritesSet.has(v.id));
   }
 
-  // 3. Dynamic Tag Filter (Frequent names / themes)
+  // 3. Dynamic Tag Filter (Frequent names / themes from Pipeline)
   if (selectedTag) {
     const tagLower = selectedTag.toLowerCase();
-    filtered = filtered.filter((v) => v.name.toLowerCase().includes(tagLower));
+    filtered = filtered.filter((v) => {
+      if (v.nomePrincipal && v.nomePrincipal.toLowerCase().includes(tagLower)) return true;
+      if (v.tagsExtraidas && v.tagsExtraidas.some((t) => t.toLowerCase() === tagLower)) return true;
+      if (v.categoriaAgrupamento && v.categoriaAgrupamento.toLowerCase().includes(tagLower)) return true;
+      return v.name.toLowerCase().includes(tagLower);
+    });
   }
 
-  // 4. Resolution / Format Filter
+  // 4. Resolution / Format Filter (Driven by Pipeline Formats)
   if (resolution !== 'all') {
-    switch (resolution) {
-      case 'ultrawide':
-        filtered = filtered.filter((v) => v.isUltrawide);
-        break;
-      case '4k':
-        filtered = filtered.filter((v) => v.is4K);
-        break;
-      case '1440p':
-        filtered = filtered.filter((v) => v.is1440p);
-        break;
-      case '1080p':
-        filtered = filtered.filter((v) => v.is1080p);
-        break;
-      case '720p':
-        filtered = filtered.filter((v) => v.is720p);
-        break;
-      case 'vertical':
-        filtered = filtered.filter((v) => v.isVertical);
-        break;
-    }
+    const resUpper = resolution.toUpperCase();
+    filtered = filtered.filter((v) => {
+      const vFormat = (v.formatoResolucao || '').toUpperCase();
+      if (vFormat === resUpper) return true;
+
+      // Pipeline format matching
+      if (resUpper === '1080P' && (vFormat.startsWith('1080P') || v.is1080p)) return true;
+      if (resUpper === '4K' && (vFormat.startsWith('4K') || v.is4K)) return true;
+      if (resUpper === 'SUPER_ULTRAWIDE' && vFormat === 'SUPER_ULTRAWIDE') return true;
+      if (resUpper === 'TRIPLE_ULTRAWIDE' && vFormat === 'TRIPLE_ULTRAWIDE') return true;
+      if (resUpper === 'ULTRAWIDE' && (vFormat === 'ULTRAWIDE' || (v.isUltrawide && !vFormat.includes('SUPER') && !vFormat.includes('TRIPLE')))) return true;
+
+      // Legacy fallback support
+      if (resolution === 'ultrawide' && (v.isUltrawide || vFormat.includes('ULTRAWIDE'))) return true;
+      if (resolution === '4k' && (v.is4K || vFormat.startsWith('4K'))) return true;
+      if (resolution === '1440p' && v.is1440p) return true;
+      if (resolution === '1080p' && (v.is1080p || vFormat.startsWith('1080P'))) return true;
+      if (resolution === '720p' && v.is720p) return true;
+      if (resolution === 'vertical' && v.isVertical) return true;
+
+      return false;
+    });
   }
 
   // 5. Folder Filter

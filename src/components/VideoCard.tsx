@@ -90,18 +90,22 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     window.open(link, '_blank');
   };
 
-  // Badge styling based on resolution / format
+  // Badge styling based on Pipeline format / resolution
   const getBadgeStyle = () => {
-    if (video.isUltrawide) {
+    const fmt = (video.formatoResolucao || video.resolutionLabel || '').toUpperCase();
+    if (fmt.includes('TRIPLE_ULTRAWIDE') || fmt.includes('TRIPLE')) {
+      return 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/30';
+    }
+    if (fmt.includes('SUPER_ULTRAWIDE') || fmt.includes('SUPER')) {
+      return 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
+    }
+    if (fmt.includes('ULTRAWIDE') || video.isUltrawide) {
       return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
     }
-    if (video.is4K) {
+    if (fmt === '4K' || video.is4K) {
       return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
     }
-    if (video.is1440p) {
-      return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
-    }
-    if (video.is1080p) {
+    if (fmt.startsWith('1080P') || video.is1080p) {
       return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
     }
     if (video.isVertical) {
@@ -206,7 +210,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           <span
             className={`text-[10px] font-semibold tracking-wide uppercase px-2 py-0.5 rounded-md border backdrop-blur-md ${getBadgeStyle()}`}
           >
-            {video.resolutionLabel}
+            {video.formatoResolucao || video.resolutionLabel}
           </span>
           {video.isUltrawide && (
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-purple-900/80 text-purple-200 border border-purple-500/40 backdrop-blur-md">
@@ -232,12 +236,19 @@ export const VideoCard: React.FC<VideoCardProps> = ({
       {/* Card Info Details */}
       <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
         <div>
-          {/* Subfolder location */}
-          <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 mb-1.5 truncate">
-            <Folder className="w-3 h-3 text-blue-400 shrink-0" />
-            <span className="truncate hover:text-zinc-300" title={video.folderPath}>
-              {video.folderPath}
-            </span>
+          {/* Subfolder location & Pipeline Project Name */}
+          <div className="flex items-center justify-between gap-1.5 text-[11px] text-zinc-400 mb-1.5">
+            <div className="flex items-center gap-1.5 truncate">
+              <Folder className="w-3 h-3 text-blue-400 shrink-0" />
+              <span className="truncate hover:text-zinc-300" title={video.folderPath}>
+                {video.folderPath}
+              </span>
+            </div>
+            {video.nomePrincipal && (
+              <span className="shrink-0 px-1.5 py-0.2 rounded bg-zinc-800/90 text-[10px] text-blue-300 border border-zinc-700/60 font-medium">
+                {video.nomePrincipal}
+              </span>
+            )}
           </div>
 
           {/* Title */}

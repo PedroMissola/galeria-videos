@@ -66,12 +66,11 @@ export const FilterBar: React.FC<FilterBarProps> = ({
 }) => {
   const resolutions: { id: ResolutionCategory; label: string; badge?: string }[] = [
     { id: 'all', label: 'Todos os formatos' },
-    { id: 'ultrawide', label: 'Ultrawide 21:9', badge: '21:9' },
-    { id: '4k', label: '4K UHD', badge: '3840p' },
-    { id: '1440p', label: '1440p 2K', badge: 'QHD' },
-    { id: '1080p', label: '1080p FHD', badge: 'FHD' },
-    { id: '720p', label: '720p HD' },
-    { id: 'vertical', label: 'Vertical 9:16', badge: 'Shorts' },
+    { id: '1080P', label: '1080P Full HD', badge: 'FHD' },
+    { id: '4K', label: '4K UHD', badge: '4K' },
+    { id: 'ULTRAWIDE', label: 'Ultrawide (21:9)', badge: '21:9' },
+    { id: 'SUPER_ULTRAWIDE', label: 'Super Ultrawide (32:9)', badge: '32:9' },
+    { id: 'TRIPLE_ULTRAWIDE', label: 'Triple Ultrawide (48:9)', badge: '48:9' },
   ];
 
   return (
