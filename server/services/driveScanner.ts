@@ -1,6 +1,7 @@
 import { db } from '../db.js';
 import { logger } from '../logger.js';
 import type { DriveFolder, DriveVideo } from '../types.js';
+import { processSingleVideo, persistVideoPipelineEntities } from './videoPipeline.js';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 
@@ -397,11 +398,19 @@ export async function scanDriveFolderDelegated(
          thumbnail_link, web_view_link, web_content_link, width, height,
          duration_seconds, folder_id, folder_name, folder_path,
          resolution_label, aspect_ratio_label,
-         is_ultrawide, is_4k, is_1440p, is_1080p, is_720p, is_vertical
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         is_ultrawide, is_4k, is_1440p, is_1080p, is_720p, is_vertical,
+         nome_principal, formato_resolucao, tags_extraidas, categoria_agrupamento, extensao
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
-    for (const v of allVideos) {
+    const pipelineEntities = allVideos.map((v) =>
+      processSingleVideo(v.name, { id: v.id, userId: sub }),
+    );
+
+    for (let i = 0; i < allVideos.length; i++) {
+      const v = allVideos[i];
+      const p = pipelineEntities[i];
+
       insVideo.run(
         sub,
         v.id,
@@ -427,11 +436,26 @@ export async function scanDriveFolderDelegated(
         v.is1080p ? 1 : 0,
         v.is720p ? 1 : 0,
         v.isVertical ? 1 : 0,
+        p.nomePrincipal,
+        p.formatoResolucao,
+        JSON.stringify(p.tagsExtraidas),
+        p.categoriaAgrupamento,
+        p.extensao,
       );
     }
   });
 
   tx();
+
+  // Persist structured pipeline entities in video_pipeline_metadata table
+  try {
+    const pipelineEntities = allVideos.map((v) =>
+      processSingleVideo(v.name, { id: v.id, userId: sub }),
+    );
+    persistVideoPipelineEntities(sub, pipelineEntities);
+  } catch (err) {
+    logger.warn('Failed to persist video pipeline metadata during scan:', { err: String(err) });
+  }
 
   const durationMs = Date.now() - startTime;
   logger.info('Delegated scan completed successfully', {

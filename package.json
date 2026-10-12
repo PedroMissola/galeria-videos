@@ -8,7 +8,9 @@
     "build": "vite build && tsc -p server/tsconfig.json",
     "start": "node server/index.js",
     "clean": "rm -rf dist && find server -name '*.js' -not -path '*/node_modules/*' -delete && find server -name '*.js.map' -delete",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "pipeline": "tsx scripts/run-pipeline.ts",
+    "test:pipeline": "tsx tests/videoPipeline.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

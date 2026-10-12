@@ -19,6 +19,7 @@ import duplicatesRouter from './routes/duplicates.js';
 import timelineRouter from './routes/timeline.js';
 import similarRouter from './routes/similar.js';
 import liveRouter from './routes/live.js';
+import pipelineRouter from './routes/pipeline.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -75,6 +76,7 @@ app.use('/api/duplicates', duplicatesRouter);
 app.use('/api/timeline', timelineRouter);
 app.use('/api/videos', similarRouter);
 app.use('/api/live', liveRouter);
+app.use('/api/pipeline', pipelineRouter);
 
 // Serve built Vite frontend in production
 const distDir = path.join(__dirname, '..', 'dist');

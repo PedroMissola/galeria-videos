@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { requireAuth, type AuthedRequest } from '../auth.js';
 import { mapVideo } from '../mappers.js';
+import { processSingleVideo, persistVideoPipelineEntities } from '../services/videoPipeline.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -73,10 +74,20 @@ router.post('/', (req: AuthedRequest, res) => {
          thumbnail_link, web_view_link, web_content_link, width, height,
          duration_seconds, folder_id, folder_name, folder_path,
          resolution_label, aspect_ratio_label,
-         is_ultrawide, is_4k, is_1440p, is_1080p, is_720p, is_vertical
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         is_ultrawide, is_4k, is_1440p, is_1080p, is_720p, is_vertical,
+         nome_principal, formato_resolucao, tags_extraidas, categoria_agrupamento, extensao
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    for (const v of videos ?? []) {
+
+    const videoList = videos ?? [];
+    const pipelineEntities = videoList.map((v: any) =>
+      processSingleVideo(v.name, { id: v.id, userId: sub }),
+    );
+
+    for (let i = 0; i < videoList.length; i++) {
+      const v = videoList[i];
+      const p = pipelineEntities[i];
+
       insVideo.run(
         sub, v.id, v.name, v.mimeType, v.sizeBytes ?? 0,
         v.createdTime ?? null, v.modifiedTime ?? null,
@@ -86,11 +97,28 @@ router.post('/', (req: AuthedRequest, res) => {
         v.resolutionLabel ?? null, v.aspectRatioLabel ?? null,
         v.isUltrawide ? 1 : 0, v.is4K ? 1 : 0, v.is1440p ? 1 : 0,
         v.is1080p ? 1 : 0, v.is720p ? 1 : 0, v.isVertical ? 1 : 0,
+        p.nomePrincipal,
+        p.formatoResolucao,
+        JSON.stringify(p.tagsExtraidas),
+        p.categoriaAgrupamento,
+        p.extensao,
       );
     }
   });
 
   tx();
+
+  if (videos && videos.length > 0) {
+    try {
+      const pipelineEntities = videos.map((v: any) =>
+        processSingleVideo(v.name, { id: v.id, userId: sub }),
+      );
+      persistVideoPipelineEntities(sub, pipelineEntities);
+    } catch {
+      // Non-blocking
+    }
+  }
+
   res.json({ ok: true });
 });
 

@@ -33,7 +33,25 @@ export function mapVideo(row: any): DriveVideo {
     is1080p: Boolean(row.is_1080p),
     is720p: Boolean(row.is_720p),
     isVertical: Boolean(row.is_vertical),
+
+    // Pipeline fields
+    nomePrincipal: row.nome_principal || undefined,
+    formatoResolucao: row.formato_resolucao || undefined,
+    tagsExtraidas: parseTags(row.tags_extraidas),
+    categoriaAgrupamento: row.categoria_agrupamento || undefined,
+    extensao: row.extensao || undefined,
   };
+}
+
+function parseTags(raw: any): string[] | undefined {
+  if (!raw) return undefined;
+  if (Array.isArray(raw)) return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function formatBytes(b: number): string {

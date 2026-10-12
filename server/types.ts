@@ -46,6 +46,13 @@ export interface DriveVideo {
   durationSeconds: number;
   durationFormatted: string;
   sizeFormatted: string;
+
+  // Pipeline Processed Entities
+  nomePrincipal?: string;
+  formatoResolucao?: string;
+  tagsExtraidas?: string[];
+  categoriaAgrupamento?: string;
+  extensao?: string;
 }
 
 export interface DriveFolder {

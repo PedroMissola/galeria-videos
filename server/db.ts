@@ -119,6 +119,27 @@ export function migrate() {
       FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_live_channels_user ON live_channels(user_id);
+
+    CREATE TABLE IF NOT EXISTS video_pipeline_metadata (
+      user_id               TEXT NOT NULL,
+      video_id              TEXT NOT NULL,
+      nome_arquivo          TEXT NOT NULL,
+      nome_principal        TEXT NOT NULL,
+      formato_resolucao     TEXT NOT NULL,
+      tags_extraidas        TEXT NOT NULL,
+      tags_classificadas    TEXT NOT NULL,
+      categoria_agrupamento TEXT NOT NULL,
+      extensao              TEXT NOT NULL,
+      prefixo               TEXT,
+      sufixo                TEXT,
+      is_regex_valid        INTEGER NOT NULL DEFAULT 1,
+      processed_at          INTEGER NOT NULL DEFAULT (unixepoch()),
+      PRIMARY KEY (user_id, video_id),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_vpm_user_cat ON video_pipeline_metadata(user_id, categoria_agrupamento);
+    CREATE INDEX IF NOT EXISTS idx_vpm_nome_prin ON video_pipeline_metadata(user_id, nome_principal);
+    CREATE INDEX IF NOT EXISTS idx_vpm_resolucao ON video_pipeline_metadata(user_id, formato_resolucao);
   `);
 
   // Ensure video_config column exists in existing database
@@ -129,6 +150,30 @@ export function migrate() {
     }
   } catch (err) {
     logger.warn('Failed to verify live_channels video_config column:', { err: String(err) });
+  }
+
+  // Ensure pipeline entity columns exist in videos table
+  try {
+    const videoCols = db.pragma('table_info(videos)') as Array<{ name: string }>;
+    const colNames = new Set(videoCols.map((c) => c.name));
+
+    if (!colNames.has('nome_principal')) {
+      db.exec('ALTER TABLE videos ADD COLUMN nome_principal TEXT;');
+    }
+    if (!colNames.has('formato_resolucao')) {
+      db.exec('ALTER TABLE videos ADD COLUMN formato_resolucao TEXT;');
+    }
+    if (!colNames.has('tags_extraidas')) {
+      db.exec('ALTER TABLE videos ADD COLUMN tags_extraidas TEXT;');
+    }
+    if (!colNames.has('categoria_agrupamento')) {
+      db.exec('ALTER TABLE videos ADD COLUMN categoria_agrupamento TEXT;');
+    }
+    if (!colNames.has('extensao')) {
+      db.exec('ALTER TABLE videos ADD COLUMN extensao TEXT;');
+    }
+  } catch (err) {
+    logger.warn('Failed to verify videos pipeline columns:', { err: String(err) });
   }
 
   logger.info('Database migrations applied successfully');
