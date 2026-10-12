@@ -1,0 +1,450 @@
+import { db } from '../db.js';
+import { logger } from '../logger.js';
+import type { DriveFolder, DriveVideo } from '../types.js';
+
+const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
+
+// Compute resolution and aspect ratio attributes
+export function computeVideoSpecs(
+  file: {
+    id: string;
+    name: string;
+    mimeType: string;
+    size?: string;
+    createdTime?: string;
+    modifiedTime?: string;
+    thumbnailLink?: string;
+    webViewLink?: string;
+    webContentLink?: string;
+    iconLink?: string;
+    videoMediaMetadata?: { width?: number; height?: number; durationMillis?: string | number };
+    parents?: string[];
+  },
+  folderMap: Map<string, DriveFolder>,
+): DriveVideo {
+  const sizeBytes = parseInt(file.size || '0', 10);
+  const meta = file.videoMediaMetadata || {};
+  let width = meta.width || 0;
+  let height = meta.height || 0;
+  const durationMillis =
+    typeof meta.durationMillis === 'string'
+      ? parseInt(meta.durationMillis, 10)
+      : meta.durationMillis || 0;
+  const durationSeconds = durationMillis > 0 ? durationMillis / 1000 : 0;
+
+  const lowerName = file.name.toLowerCase();
+
+  // Deduce from name if metadata width/height is missing
+  if (width === 0 || height === 0) {
+    if (lowerName.includes('3440x1440')) {
+      width = 3440;
+      height = 1440;
+    } else if (lowerName.includes('5120x1440')) {
+      width = 5120;
+      height = 1440;
+    } else if (lowerName.includes('2560x1080')) {
+      width = 2560;
+      height = 1080;
+    } else if (
+      lowerName.includes('3840x2160') ||
+      lowerName.includes('4k') ||
+      lowerName.includes('2160p') ||
+      lowerName.includes('uhd')
+    ) {
+      width = 3840;
+      height = 2160;
+    } else if (
+      lowerName.includes('2560x1440') ||
+      lowerName.includes('1440p') ||
+      lowerName.includes('2k') ||
+      lowerName.includes('qhd')
+    ) {
+      width = 2560;
+      height = 1440;
+    } else if (
+      lowerName.includes('1920x1080') ||
+      lowerName.includes('1080p') ||
+      lowerName.includes('fhd')
+    ) {
+      width = 1920;
+      height = 1080;
+    } else if (
+      lowerName.includes('1280x720') ||
+      lowerName.includes('720p') ||
+      lowerName.includes('hd')
+    ) {
+      width = 1280;
+      height = 720;
+    } else if (
+      lowerName.includes('1080x1920') ||
+      lowerName.includes('vertical') ||
+      lowerName.includes('reels') ||
+      lowerName.includes('tiktok') ||
+      lowerName.includes('shorts')
+    ) {
+      width = 1080;
+      height = 1920;
+    }
+  }
+
+  const aspectRatio = height > 0 ? width / height : 1.777;
+
+  const isUltrawideByName =
+    lowerName.includes('ultrawide') ||
+    lowerName.includes('ultra-wide') ||
+    lowerName.includes('21:9') ||
+    lowerName.includes('21-9') ||
+    lowerName.includes('32:9') ||
+    lowerName.includes('32-9') ||
+    lowerName.includes('3440x1440') ||
+    lowerName.includes('5120x1440') ||
+    lowerName.includes('2560x1080');
+
+  const isUltrawide = isUltrawideByName || (width > 0 && height > 0 && aspectRatio >= 2.05);
+
+  const is4KByName =
+    lowerName.includes('4k') ||
+    lowerName.includes('uhd') ||
+    lowerName.includes('2160p') ||
+    lowerName.includes('3840x2160');
+
+  const is4K = is4KByName || (width >= 3600 && !isUltrawide) || height >= 2000;
+
+  const is1440pByName =
+    lowerName.includes('1440p') ||
+    lowerName.includes('2k') ||
+    lowerName.includes('qhd') ||
+    lowerName.includes('2560x1440');
+
+  const is1440p =
+    !is4K &&
+    (is1440pByName ||
+      (height >= 1350 && height < 2000) ||
+      (width >= 2400 && width < 3600 && !isUltrawide));
+
+  const is1080pByName =
+    lowerName.includes('1080p') ||
+    lowerName.includes('fhd') ||
+    lowerName.includes('1920x1080');
+
+  const is1080p =
+    !is4K &&
+    !is1440p &&
+    (is1080pByName ||
+      (height >= 1000 && height < 1350) ||
+      (width >= 1800 && width < 2400 && !isUltrawide));
+
+  const is720pByName =
+    lowerName.includes('720p') || lowerName.includes('1280x720');
+
+  const is720p =
+    !is4K &&
+    !is1440p &&
+    !is1080p &&
+    (is720pByName ||
+      (height >= 680 && height < 1000) ||
+      (width >= 1200 && width < 1900 && !isUltrawide));
+
+  const isVerticalByName =
+    lowerName.includes('vertical') ||
+    lowerName.includes('9:16') ||
+    lowerName.includes('reels') ||
+    lowerName.includes('tiktok') ||
+    lowerName.includes('shorts') ||
+    lowerName.includes('1080x1920');
+
+  const isVertical = isVerticalByName || (width > 0 && height > 0 && height > width * 1.1);
+
+  let resolutionLabel = 'HD';
+  if (is4K) resolutionLabel = '4K UHD';
+  else if (is1440p) resolutionLabel = '1440p 2K';
+  else if (is1080p) resolutionLabel = '1080p FHD';
+  else if (is720p) resolutionLabel = '720p HD';
+  else if (width > 0 && height > 0) resolutionLabel = `${width}x${height}`;
+
+  let aspectRatioLabel = '16:9';
+  if (isUltrawide) {
+    aspectRatioLabel = aspectRatio >= 3.2 ? '32:9 Super Ultra' : '21:9 Ultrawide';
+  } else if (isVertical) {
+    aspectRatioLabel = '9:16 Vertical';
+  } else if (width > 0 && height > 0) {
+    if (Math.abs(aspectRatio - 1.777) < 0.1) aspectRatioLabel = '16:9 Widescreen';
+    else if (Math.abs(aspectRatio - 1.333) < 0.1) aspectRatioLabel = '4:3 Standard';
+    else if (Math.abs(aspectRatio - 1.0) < 0.1) aspectRatioLabel = '1:1 Square';
+    else aspectRatioLabel = `${aspectRatio.toFixed(2)}:1`;
+  }
+
+  const parentId = file.parents && file.parents[0];
+  const folder = parentId ? folderMap.get(parentId) : undefined;
+  const folderName = folder ? folder.name : 'FUNDOS';
+  const folderPath = folder ? folder.path : 'FUNDOS';
+
+  return {
+    id: file.id,
+    name: file.name,
+    mimeType: file.mimeType,
+    sizeBytes,
+    createdTime: file.createdTime,
+    modifiedTime: file.modifiedTime,
+    thumbnailLink: file.thumbnailLink,
+    webViewLink: file.webViewLink,
+    webContentLink: file.webContentLink,
+    iconLink: file.iconLink,
+    videoMediaMetadata: file.videoMediaMetadata,
+    parents: file.parents,
+    width,
+    height,
+    aspectRatio,
+    aspectRatioLabel,
+    resolutionLabel,
+    isUltrawide,
+    is4K,
+    is1440p,
+    is1080p,
+    is720p,
+    isVertical,
+    durationSeconds,
+    durationFormatted: '',
+    sizeFormatted: '',
+    folderId: parentId,
+    folderName,
+    folderPath,
+  };
+}
+
+// Concurrency pool runner (limited to maxWorkers parallel operations)
+async function poolAll<T, R>(
+  items: T[],
+  maxWorkers: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = [];
+  let index = 0;
+
+  async function worker() {
+    while (index < items.length) {
+      const current = index++;
+      results[current] = await task(items[current]);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(items.length, maxWorkers) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+export async function scanDriveFolderDelegated(
+  sub: string,
+  accessToken: string,
+  rootFolderId: string,
+) {
+  const startTime = Date.now();
+  logger.info('Starting delegated drive scan', { sub, rootFolderId });
+
+  // 1. Fetch root folder info
+  const rootMetaRes = await fetch(
+    `${DRIVE_API_BASE}/files/${rootFolderId}?fields=id,name,parents&supportsAllDrives=true`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+
+  let rootFolderName = 'FUNDOS';
+  let rootParentId: string | undefined = undefined;
+  if (rootMetaRes.ok) {
+    const meta = (await rootMetaRes.json()) as { name?: string; parents?: string[] };
+    if (meta.name) rootFolderName = meta.name;
+    if (meta.parents && meta.parents[0]) rootParentId = meta.parents[0];
+  }
+
+  const folderMap = new Map<string, DriveFolder>();
+  const rootFolder: DriveFolder = {
+    id: rootFolderId,
+    name: rootFolderName,
+    parentId: rootParentId,
+    path: rootFolderName,
+  };
+  folderMap.set(rootFolderId, rootFolder);
+
+  // 2. Discover all subfolders recursively
+  let queue: string[] = [rootFolderId];
+  while (queue.length > 0) {
+    const currentBatch = queue.splice(0, 15);
+    const parentQueries = currentBatch.map((id) => `'${id}' in parents`).join(' or ');
+    const query = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and (${parentQueries})`;
+
+    let hasNextPage = true;
+    let pageToken: string | undefined = undefined;
+
+    while (hasNextPage) {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
+        query,
+      )}&fields=nextPageToken,files(id,name,parents)&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`;
+
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (!res.ok) {
+        logger.warn('Failed listing subfolder batch', { status: res.status });
+        break;
+      }
+
+      const data = (await res.json()) as {
+        files?: { id: string; name: string; parents?: string[] }[];
+        nextPageToken?: string;
+      };
+      const files = data.files || [];
+
+      for (const item of files) {
+        const parentId = item.parents?.[0];
+        const parentFolder = parentId ? folderMap.get(parentId) : undefined;
+        const parentPath = parentFolder ? parentFolder.path : rootFolderName;
+        const fullPath = `${parentPath} / ${item.name}`;
+
+        if (!folderMap.has(item.id)) {
+          folderMap.set(item.id, {
+            id: item.id,
+            name: item.name,
+            parentId,
+            path: fullPath,
+          });
+          queue.push(item.id);
+        }
+      }
+
+      pageToken = data.nextPageToken;
+      if (!pageToken) hasNextPage = false;
+    }
+  }
+
+  // 3. Collect video files in chunks of folder IDs with 4 concurrent workers
+  const folderIds = Array.from(folderMap.keys());
+  const chunkSize = 15;
+  const folderChunks: string[][] = [];
+  for (let i = 0; i < folderIds.length; i += chunkSize) {
+    folderChunks.push(folderIds.slice(i, i + chunkSize));
+  }
+
+  const folderVideoCounts = new Map<string, number>();
+
+  const chunkResults = await poolAll(folderChunks, 4, async (chunk) => {
+    const parentQueries = chunk.map((id) => `'${id}' in parents`).join(' or ');
+    const query = `mimeType contains 'video/' and trashed = false and (${parentQueries})`;
+    const chunkVideos: DriveVideo[] = [];
+
+    let hasNextPage = true;
+    let pageToken: string | undefined = undefined;
+
+    while (hasNextPage) {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const fields =
+        'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,thumbnailLink,webViewLink,webContentLink,iconLink,videoMediaMetadata,parents)';
+      const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
+        query,
+      )}&fields=${encodeURIComponent(
+        fields,
+      )}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`;
+
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (!res.ok) {
+        logger.warn('Failed fetching video chunk', { status: res.status });
+        break;
+      }
+
+      const data = (await res.json()) as { files?: any[]; nextPageToken?: string };
+      const files = data.files || [];
+
+      for (const file of files) {
+        const v = computeVideoSpecs(file, folderMap);
+        chunkVideos.push(v);
+        if (v.folderId) {
+          folderVideoCounts.set(v.folderId, (folderVideoCounts.get(v.folderId) || 0) + 1);
+        }
+      }
+
+      pageToken = data.nextPageToken;
+      if (!pageToken) hasNextPage = false;
+    }
+
+    return chunkVideos;
+  });
+
+  const allVideos: DriveVideo[] = chunkResults.flat();
+  const subfoldersList: DriveFolder[] = Array.from(folderMap.values()).map((f) => ({
+    ...f,
+    videoCount: folderVideoCounts.get(f.id) || 0,
+  }));
+
+  // 4. Save to SQLite atomically
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM videos       WHERE user_id = ?').run(sub);
+    db.prepare('DELETE FROM subfolders   WHERE user_id = ?').run(sub);
+    db.prepare('DELETE FROM root_folders WHERE user_id = ?').run(sub);
+
+    db.prepare(
+      `INSERT INTO root_folders (user_id, id, name, parent_id, path)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(sub, rootFolder.id, rootFolder.name, rootFolder.parentId ?? null, rootFolder.path);
+
+    const insFolder = db.prepare(
+      `INSERT INTO subfolders (user_id, id, name, parent_id, path, video_count)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const f of subfoldersList) {
+      insFolder.run(sub, f.id, f.name, f.parentId ?? null, f.path, f.videoCount ?? 0);
+    }
+
+    const insVideo = db.prepare(
+      `INSERT INTO videos (
+         user_id, id, name, mime_type, size_bytes, created_time, modified_time,
+         thumbnail_link, web_view_link, web_content_link, width, height,
+         duration_seconds, folder_id, folder_name, folder_path,
+         resolution_label, aspect_ratio_label,
+         is_ultrawide, is_4k, is_1440p, is_1080p, is_720p, is_vertical
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    for (const v of allVideos) {
+      insVideo.run(
+        sub,
+        v.id,
+        v.name,
+        v.mimeType,
+        v.sizeBytes ?? 0,
+        v.createdTime ?? null,
+        v.modifiedTime ?? null,
+        v.thumbnailLink ?? null,
+        v.webViewLink ?? null,
+        v.webContentLink ?? null,
+        v.width ?? 0,
+        v.height ?? 0,
+        v.durationSeconds ?? 0,
+        v.folderId ?? null,
+        v.folderName ?? null,
+        v.folderPath ?? null,
+        v.resolutionLabel ?? null,
+        v.aspectRatioLabel ?? null,
+        v.isUltrawide ? 1 : 0,
+        v.is4K ? 1 : 0,
+        v.is1440p ? 1 : 0,
+        v.is1080p ? 1 : 0,
+        v.is720p ? 1 : 0,
+        v.isVertical ? 1 : 0,
+      );
+    }
+  });
+
+  tx();
+
+  const durationMs = Date.now() - startTime;
+  logger.info('Delegated scan completed successfully', {
+    sub,
+    videoCount: allVideos.length,
+    folderCount: subfoldersList.length,
+    durationMs,
+  });
+
+  return {
+    ok: true,
+    videoCount: allVideos.length,
+    folderCount: subfoldersList.length,
+    durationMs,
+  };
+}

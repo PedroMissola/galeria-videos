@@ -1,0 +1,6 @@
+{
+  "name": "Galeria de Vídeos FUNDOS - Google Drive",
+  "description": "Galeria minimalista e de alta performance conectada ao Google Drive para explorar, filtrar por resolução (4K, Ultrawide, 1080p) e reproduzir vídeos da pasta FUNDOS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,308 @@
+import React from 'react';
+
+export interface StudioVideoConfig {
+  // 1. Output
+  outputWidth: number;
+  outputHeight: number;
+  aspectPreset: '16:9' | '21:9' | '32:9' | '9:16' | '4:3' | '1:1' | 'custom';
+  frameRate: 24 | 30 | 60 | 120;
+  latencyMode: 'realtime' | 'balanced' | 'quality';
+
+  // 2. Scaling
+  fillMode: 'contain' | 'cover' | 'fill' | 'none' | 'scale-down';
+  alignX: 'left' | 'center' | 'right';
+  alignY: 'top' | 'center' | 'bottom';
+  padding: number;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+
+  // 3. Quality (browser-side)
+  imageRendering: 'auto' | 'pixelated' | 'crisp-edges';
+  videoQualityPreset: 'low' | 'medium' | 'high' | 'max' | 'lossless';
+
+  // 4. Color (browser-side filters)
+  brightness: number; // 0-200 (100 = normal)
+  contrast: number; // 0-200 (100 = normal)
+  saturation: number; // 0-200 (100 = normal)
+  hueRotate: number; // -180 a +180
+  blur: number; // 0-20px
+  sepia: number; // 0-100
+
+  // 5. Audio
+  volume: number; // 0-1.5
+  isMuted: boolean;
+
+  // 6. Playback
+  loopMode: 'none' | 'single' | 'playlist';
+  playbackRate: number; // 0.25-4
+  preservePitch: boolean;
+  transition: 'cut' | 'fade' | 'dissolve' | 'black';
+  transitionDurationMs: number;
+
+  // 7. Overlays
+  showSafeArea: boolean;
+  showGrid: boolean;
+  showTimecode: boolean;
+  showTitle: boolean;
+  backgroundColor: string;
+
+  // Metadata
+  presetName?: string;
+}
+
+export const DEFAULT_STUDIO_CONFIG: StudioVideoConfig = {
+  outputWidth: 1920,
+  outputHeight: 1080,
+  aspectPreset: '16:9',
+  frameRate: 60,
+  latencyMode: 'balanced',
+
+  fillMode: 'contain',
+  alignX: 'center',
+  alignY: 'center',
+  padding: 0,
+  zoom: 1,
+  offsetX: 0,
+  offsetY: 0,
+
+  imageRendering: 'auto',
+  videoQualityPreset: 'high',
+
+  brightness: 100,
+  contrast: 100,
+  saturation: 100,
+  hueRotate: 0,
+  blur: 0,
+  sepia: 0,
+
+  volume: 1,
+  isMuted: true,
+
+  loopMode: 'single',
+  playbackRate: 1,
+  preservePitch: true,
+  transition: 'fade',
+  transitionDurationMs: 1000,
+
+  showSafeArea: false,
+  showGrid: false,
+  showTimecode: false,
+  showTitle: false,
+  backgroundColor: '#000000',
+};
+
+export interface StudioPreset {
+  id: string;
+  name: string;
+  emoji: string;
+  description: string;
+  config: Partial<StudioVideoConfig>;
+  obsRecommendations?: {
+    bitrateKbps?: number;
+    codec?: string;
+    chroma?: string;
+    keyframeSec?: number;
+    encoderPreset?: string;
+    colorSpace?: string;
+    colorRange?: string;
+  };
+}
+
+export const STUDIO_PRESETS: StudioPreset[] = [
+  {
+    id: 'cinema-4k',
+    name: 'Cinema 4K',
+    emoji: '🎬',
+    description: 'Máxima qualidade, ideal para telões e exibição',
+    config: {
+      outputWidth: 3840,
+      outputHeight: 2160,
+      aspectPreset: '16:9',
+      fillMode: 'contain',
+      imageRendering: 'auto',
+      videoQualityPreset: 'max',
+      transition: 'fade',
+      transitionDurationMs: 1500,
+    },
+    obsRecommendations: {
+      bitrateKbps: 20000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+      encoderPreset: 'slow',
+      colorSpace: 'BT.709',
+      colorRange: 'Full',
+    },
+  },
+  {
+    id: 'full-hd',
+    name: 'Full HD Padrão',
+    emoji: '📺',
+    description: 'Melhor equilíbrio entre qualidade e performance',
+    config: {
+      outputWidth: 1920,
+      outputHeight: 1080,
+      aspectPreset: '16:9',
+      fillMode: 'contain',
+      videoQualityPreset: 'high',
+    },
+    obsRecommendations: {
+      bitrateKbps: 6000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+      encoderPreset: 'medium',
+      colorRange: 'Full',
+    },
+  },
+  {
+    id: 'ultrawide',
+    name: 'Ultrawide 21:9',
+    emoji: '🌌',
+    description: 'Para monitores ultrawide e conteúdo cinematográfico',
+    config: {
+      outputWidth: 2560,
+      outputHeight: 1080,
+      aspectPreset: '21:9',
+      fillMode: 'contain',
+      videoQualityPreset: 'high',
+    },
+    obsRecommendations: {
+      bitrateKbps: 8000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+      encoderPreset: 'medium',
+    },
+  },
+  {
+    id: 'vertical',
+    name: 'Vertical 9:16',
+    emoji: '📱',
+    description: 'Reels, Shorts e TikTok',
+    config: {
+      outputWidth: 1080,
+      outputHeight: 1920,
+      aspectPreset: '9:16',
+      fillMode: 'contain',
+      videoQualityPreset: 'high',
+    },
+    obsRecommendations: {
+      bitrateKbps: 6000,
+      codec: 'H.264 (NVENC)',
+      chroma: '4:2:0',
+      keyframeSec: 2,
+    },
+  },
+  {
+    id: 'low-latency',
+    name: 'Baixa Latência',
+    emoji: '⚡',
+    description: 'Menor latência possível, sem transições',
+    config: {
+      outputWidth: 1280,
+      outputHeight: 720,
+      videoQualityPreset: 'medium',
+      transition: 'cut',
+      transitionDurationMs: 0,
+      imageRendering: 'auto',
+    },
+    obsRecommendations: {
+      bitrateKbps: 4000,
+      encoderPreset: 'ultrafast',
+      keyframeSec: 1,
+    },
+  },
+  {
+    id: 'pixel-retro',
+    name: 'Retro / Pixel Art',
+    emoji: '🕹️',
+    description: 'Interpolação nearest para pixel art',
+    config: {
+      outputWidth: 1920,
+      outputHeight: 1080,
+      imageRendering: 'pixelated',
+      videoQualityPreset: 'lossless',
+      saturation: 130,
+      contrast: 110,
+    },
+  },
+  {
+    id: 'film-look',
+    name: 'Film Look',
+    emoji: '🎞️',
+    description: 'Aparência de cinema com cores suaves',
+    config: {
+      brightness: 97,
+      contrast: 115,
+      saturation: 90,
+      sepia: 5,
+      transition: 'dissolve',
+      transitionDurationMs: 2000,
+    },
+  },
+  {
+    id: 'vhs-vintage',
+    name: 'VHS Vintage',
+    emoji: '📼',
+    description: 'Aparência retrô de fita VHS',
+    config: {
+      blur: 0.5,
+      contrast: 120,
+      saturation: 110,
+      sepia: 15,
+      transition: 'fade',
+      transitionDurationMs: 800,
+    },
+  },
+];
+
+const STORAGE_KEY = 'studio_video_config_v1';
+
+export function loadStudioConfig(): StudioVideoConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_STUDIO_CONFIG };
+    return { ...DEFAULT_STUDIO_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_STUDIO_CONFIG };
+  }
+}
+
+export function saveStudioConfig(config: StudioVideoConfig): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+  } catch (err) {
+    console.warn('Erro ao salvar configuração de estúdio:', err);
+  }
+}
+
+/**
+ * Gera a string CSS `filter` a partir dos ajustes de cor
+ */
+export function configToCssFilter(c: StudioVideoConfig): string {
+  const filters: string[] = [];
+  if (c.brightness !== 100) filters.push(`brightness(${c.brightness}%)`);
+  if (c.contrast !== 100) filters.push(`contrast(${c.contrast}%)`);
+  if (c.saturation !== 100) filters.push(`saturate(${c.saturation}%)`);
+  if (c.hueRotate !== 0) filters.push(`hue-rotate(${c.hueRotate}deg)`);
+  if (c.blur > 0) filters.push(`blur(${c.blur}px)`);
+  if (c.sepia > 0) filters.push(`sepia(${c.sepia}%)`);
+  return filters.length ? filters.join(' ') : 'none';
+}
+
+/**
+ * Gera o CSS object-fit / object-position a partir da config
+ */
+export function configToObjectFit(c: StudioVideoConfig): {
+  objectFit: React.CSSProperties['objectFit'];
+  objectPosition: string;
+} {
+  return {
+    objectFit: c.fillMode,
+    objectPosition: `${c.alignX === 'left' ? '0%' : c.alignX === 'right' ? '100%' : '50%'} ${
+      c.alignY === 'top' ? '0%' : c.alignY === 'bottom' ? '100%' : '50%'
+    }`,
+  };
+}
