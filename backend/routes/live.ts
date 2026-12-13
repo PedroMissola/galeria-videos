@@ -1,0 +1,270 @@
+import { Router } from 'express';
+import crypto from 'node:crypto';
+import { db } from '../database/db.js';
+import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
+import { ipPublicRateLimit } from '../middlewares/rateLimit.js';
+import { streamVideoFromDrive } from '../services/mediaService.js';
+import { logger } from '../utils/logger.js';
+
+const router = Router();
+
+function getChannelSecret(): string {
+  return (
+    process.env.BETTER_AUTH_SECRET ||
+    process.env.LIVE_CHANNEL_SECRET ||
+    'dev-live-channel-secret-change-me'
+  );
+}
+
+export function deriveChannelKey(channel: string, keyVersion: number): string {
+  return crypto
+    .createHmac('sha256', getChannelSecret())
+    .update(`${channel}:${keyVersion}`)
+    .digest('base64url')
+    .slice(0, 24);
+}
+
+function verifyChannelKey(channel: string, keyVersion: number, providedKey: string): boolean {
+  if (keyVersion <= 0) {
+    // Legacy channel compatibility until rotated
+    return true;
+  }
+  if (!providedKey) return false;
+  const expected = deriveChannelKey(channel, keyVersion);
+  const a = Buffer.from(providedKey);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/* ----------------- ROTAS AUTENTICADAS (Estúdio / Usuário) ----------------- */
+
+// GET /api/live/channel — returns current active non-revoked channel or creates one
+router.get('/channel', ...authedMiddleware, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+
+  let row = db
+    .prepare(
+      `SELECT channel, key_version, expires_at
+       FROM live_channels
+       WHERE user_id = ? AND COALESCE(is_revoked, 0) = 0
+       ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(userId) as { channel: string; key_version?: number; expires_at?: number | null } | undefined;
+
+  if (!row) {
+    const channel = crypto.randomBytes(8).toString('hex');
+    db.prepare(
+      `INSERT INTO live_channels (channel, user_id, key_version, is_revoked)
+       VALUES (?, ?, 1, 0)`,
+    ).run(channel, userId);
+    row = { channel, key_version: 1, expires_at: null };
+  }
+
+  const keyVersion = row.key_version ?? 1;
+  const key = keyVersion > 0 ? deriveChannelKey(row.channel, keyVersion) : null;
+
+  res.json({
+    channel: row.channel,
+    key,
+    keyVersion,
+    expiresAt: row.expires_at ?? null,
+  });
+});
+
+// POST /api/live/channel — revokes previous channels and generates a fresh channel + key
+router.post('/channel', ...authedMiddleware, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const channel = crypto.randomBytes(8).toString('hex');
+
+  db.transaction(() => {
+    db.prepare('UPDATE live_channels SET is_revoked = 1 WHERE user_id = ?').run(userId);
+    db.prepare(
+      `INSERT INTO live_channels (channel, user_id, key_version, is_revoked)
+       VALUES (?, ?, 1, 0)`,
+    ).run(channel, userId);
+  })();
+
+  const key = deriveChannelKey(channel, 1);
+  logger.info('Novo canal OBS Live criado com chave revogável', { userId, channel });
+
+  res.json({ channel, key, keyVersion: 1 });
+});
+
+// POST /api/live/:channel/revoke — revokes OBS channel access immediately
+router.post('/:channel/revoke', ...authedMiddleware, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const { channel } = req.params;
+
+  const info = db
+    .prepare('UPDATE live_channels SET is_revoked = 1, updated_at = unixepoch() WHERE channel = ? AND user_id = ?')
+    .run(channel, userId);
+
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Canal não encontrado' });
+  }
+
+  res.json({ ok: true, revoked: true });
+});
+
+// POST /api/live/:channel/state — studio pushes playback state (never stores OAuth tokens!)
+router.post('/:channel/state', ...authedMiddleware, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const { channel } = req.params;
+  const {
+    videoId,
+    currentTime = 0,
+    isPlaying = false,
+    isMuted = true,
+    volume = 1,
+    isLooping = true,
+    videoConfig,
+  } = req.body ?? {};
+
+  const existing = db
+    .prepare('SELECT user_id, is_revoked FROM live_channels WHERE channel = ? LIMIT 1')
+    .get(channel) as { user_id: string; is_revoked: number } | undefined;
+
+  if (existing && existing.user_id !== userId) {
+    return res.status(403).json({ error: 'Sem permissão para controlar este canal' });
+  }
+  if (existing?.is_revoked) {
+    return res.status(410).json({ error: 'Canal revogado. Gere um novo link no estúdio.' });
+  }
+
+  const configJson = videoConfig ? JSON.stringify(videoConfig) : null;
+
+  db.prepare(
+    `INSERT INTO live_channels (
+       channel, user_id, video_id, current_time, is_playing, is_muted, volume, is_looping,
+       video_config, key_version, is_revoked, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, unixepoch())
+     ON CONFLICT(channel) DO UPDATE SET
+       video_id     = excluded.video_id,
+       current_time = excluded.current_time,
+       is_playing   = excluded.is_playing,
+       is_muted     = excluded.is_muted,
+       volume       = excluded.volume,
+       is_looping   = excluded.is_looping,
+       video_config = COALESCE(excluded.video_config, live_channels.video_config),
+       updated_at   = unixepoch()`,
+  ).run(
+    channel,
+    userId,
+    videoId ?? null,
+    currentTime,
+    isPlaying ? 1 : 0,
+    isMuted ? 1 : 0,
+    volume,
+    isLooping ? 1 : 0,
+    configJson,
+  );
+
+  res.json({ ok: true });
+});
+
+/* ----------------- ROTAS PÚBLICAS (OBS Browser Source) ----------------- */
+
+// GET /api/live/:channel — returns current playback state for authorized OBS channel
+router.get('/:channel', ipPublicRateLimit, (req, res) => {
+  const { channel } = req.params;
+  const providedKey = String(req.query.k || '');
+
+  const row = db
+    .prepare(
+      `SELECT lc.user_id, lc.video_id, lc.current_time, lc.is_playing, lc.is_muted,
+              lc.volume, lc.is_looping, lc.video_config, lc.key_version, lc.is_revoked, lc.expires_at,
+              v.name, v.mime_type, v.width, v.height
+       FROM live_channels lc
+       LEFT JOIN videos v ON v.user_id = lc.user_id AND v.id = lc.video_id
+       WHERE lc.channel = ?`,
+    )
+    .get(channel) as any;
+
+  if (!row) {
+    return res.status(404).json({ error: 'Canal de transmissão não encontrado' });
+  }
+
+  if (row.is_revoked) {
+    return res.status(403).json({ error: 'Acesso deste canal foi revogado' });
+  }
+
+  if (row.expires_at && row.expires_at <= Math.floor(Date.now() / 1000)) {
+    return res.status(403).json({ error: 'Link do canal expirado' });
+  }
+
+  const keyVersion = Number(row.key_version ?? 1);
+  if (!verifyChannelKey(channel, keyVersion, providedKey)) {
+    return res.status(403).json({ error: 'Chave de acesso do canal inválida' });
+  }
+
+  let videoConfig = null;
+  if (row.video_config) {
+    try {
+      videoConfig = JSON.parse(row.video_config);
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  const keyQuery = providedKey ? `?k=${encodeURIComponent(providedKey)}` : '';
+
+  res.json({
+    channel,
+    videoId: row.video_id,
+    name: row.name,
+    mimeType: row.mime_type,
+    currentTime: row.current_time,
+    isPlaying: Boolean(row.is_playing),
+    isMuted: Boolean(row.is_muted),
+    volume: row.volume,
+    isLooping: Boolean(row.is_looping),
+    videoConfig,
+    tokenValid: true,
+    mediaUrl: row.video_id ? `/api/live/${encodeURIComponent(channel)}/media${keyQuery}` : null,
+  });
+});
+
+// GET /api/live/:channel/media — streams ONLY the active video of the authorized channel via centralized mediaService
+router.get('/:channel/media', ipPublicRateLimit, async (req, res) => {
+  const { channel } = req.params;
+  const providedKey = String(req.query.k || '');
+
+  const row = db
+    .prepare(
+      `SELECT user_id, video_id, key_version, is_revoked, expires_at
+       FROM live_channels WHERE channel = ?`,
+    )
+    .get(channel) as
+    | {
+        user_id: string;
+        video_id: string | null;
+        key_version?: number;
+        is_revoked?: number;
+        expires_at?: number | null;
+      }
+    | undefined;
+
+  if (!row || !row.video_id) {
+    return res.status(404).end();
+  }
+
+  if (row.is_revoked || (row.expires_at && row.expires_at <= Math.floor(Date.now() / 1000))) {
+    return res.status(403).json({ error: 'Canal revogado ou expirado' });
+  }
+
+  const keyVersion = Number(row.key_version ?? 1);
+  if (!verifyChannelKey(channel, keyVersion, providedKey)) {
+    return res.status(403).json({ error: 'Chave de acesso do canal inválida' });
+  }
+
+  await streamVideoFromDrive({
+    req,
+    res,
+    ownerUserId: row.user_id,
+    videoId: row.video_id,
+    disposition: 'inline',
+  });
+});
+
+export default router;
