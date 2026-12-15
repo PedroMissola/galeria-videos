@@ -59,6 +59,7 @@ export interface CatalogQueryResponse {
     folders: DriveFolder[];
     topTags: VideoTag[];
   };
+  catalogVersion?: number;
 }
 
 export interface AutocompleteSuggestion {
@@ -106,7 +107,97 @@ export interface CatalogStats {
   totalSizeFormatted: string;
   totalSeconds: number;
   totalDurationFormatted: string;
+  pipelineFormats?: Record<string, number>;
+  topNames?: Array<{ name: string; count: number }>;
   categories: Record<string, number>;
+}
+
+export type WorkerPoolName = 'io' | 'cpu' | 'db';
+export type BackgroundJobType =
+  | 'drive-sync'
+  | 'thumb-warm'
+  | 'semantic-classify'
+  | 'fts-rebuild'
+  | 'db-maintenance'
+  | 'db-integrity';
+
+export interface DatabaseHealthSnapshot {
+  dbSizeMB: number;
+  walSizeMB: number;
+  pageCount: number;
+  pageSize: number;
+  freelistCount: number;
+  autoVacuumMode: number;
+  viewsCount: number;
+  triggersCount: number;
+  indexesCount: number;
+  io: {
+    totalReads: number;
+    totalWrites: number;
+    writeQueueDepth: number;
+    activeWrite: boolean;
+    busyRetries: number;
+    slowQueriesCount: number;
+    avgReadMs: number;
+    avgWriteMs: number;
+    maxWriteMs: number;
+    recentSlowQueries: Array<{ label: string; durationMs: number; at: number }>;
+  };
+  lastIntegrityCheck: {
+    ok: boolean;
+    at: number;
+    durationMs: number;
+    details?: Record<string, any> | null;
+  } | null;
+  lastBackup: {
+    file: string | null;
+    at: number;
+  } | null;
+}
+
+export interface BackgroundJobRecord {
+  id: string;
+  user_id: string | null;
+  type: BackgroundJobType | string;
+  pool: WorkerPoolName;
+  priority: number;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  payload_json?: string | null;
+  progress_json?: string | null;
+  result_json?: string | null;
+  error_message?: string | null;
+  attempts: number;
+  max_attempts: number;
+  created_at: number;
+  started_at?: number | null;
+  finished_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface JobsOverviewResponse {
+  pools: {
+    io: { limit: number; running: number; paused: boolean };
+    cpu: { limit: number; running: number; paused: boolean; workerThreadActive: boolean };
+    db: { limit: number; running: number; paused: boolean };
+  };
+  telemetry: {
+    rssMB: number;
+    heapUsedMB: number;
+    activeMediaStreams: number;
+    idleSeconds: number;
+    walSizeMB: number;
+    driveBackoffRemainingMs: number;
+  };
+  sse: {
+    connectedUsers: number;
+    userConnections: number;
+    activeLiveChannels: number;
+    liveConnections: number;
+  };
+  database?: DatabaseHealthSnapshot;
+  catalogMeta: Record<string, any> | null;
+  activeJobs: BackgroundJobRecord[];
+  recentJobs: BackgroundJobRecord[];
 }
 
 export interface DuplicateGroup {
@@ -348,5 +439,41 @@ export const api = {
     const res = await authed('/api/pipeline/scheduler/run-now', { method: 'POST' });
     if (!res.ok) throw new Error('Falha ao disparar aprimoramento');
     return res.json();
+  },
+
+  async getJobsOverview(): Promise<JobsOverviewResponse | null> {
+    const res = await authed('/api/jobs/overview');
+    if (!res.ok) return null;
+    return res.json();
+  },
+
+  async triggerJob(type: string, payload?: Record<string, unknown>): Promise<any> {
+    const res = await authed(`/api/jobs/${encodeURIComponent(type)}/trigger`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Falha ao iniciar serviço ${type}`);
+    }
+    return res.json();
+  },
+
+  async cancelJob(jobId: string): Promise<void> {
+    await authed(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+  },
+
+  async pauseJobPool(pool: WorkerPoolName): Promise<void> {
+    const res = await authed(`/api/jobs/pools/${encodeURIComponent(pool)}/pause`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(`Falha ao pausar pool ${pool}`);
+  },
+
+  async resumeJobPool(pool: WorkerPoolName): Promise<void> {
+    const res = await authed(`/api/jobs/pools/${encodeURIComponent(pool)}/resume`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(`Falha ao retomar pool ${pool}`);
   },
 };

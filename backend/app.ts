@@ -20,6 +20,9 @@ import timelineRouter from './routes/timeline.js';
 import videosRouter from './routes/videos.js';
 import liveRouter from './routes/live.js';
 import pipelineRouter from './routes/pipeline.js';
+import eventsRouter from './routes/events.js';
+import jobsRouter from './routes/jobs.js';
+import { resourceGuard } from './runtime/resourceGuard.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -37,11 +40,19 @@ app.use(express.json({ limit: '2mb' }));
 // CSRF Origin/Referer protection on mutating /api requests
 app.use('/api', csrfOriginCheck);
 
-// Timeout middleware: add timeout headers and connection limit to avoid hanging requests
+// Track user/API activity for ResourceGuard idle detection & exempt long-lived SSE/streaming endpoints from 35s timeout
 app.use((req, res, next) => {
+  if (!req.path.includes('/events')) {
+    resourceGuard.markActivity();
+  }
   res.setHeader('Keep-Alive', 'timeout=35, max=1000');
 
-  if (req.path.includes('/media') || req.path.includes('/download') || req.path.includes('/stream')) {
+  if (
+    req.path.includes('/media') ||
+    req.path.includes('/download') ||
+    req.path.includes('/stream') ||
+    req.path.includes('/events')
+  ) {
     return next();
   }
 
@@ -74,6 +85,8 @@ app.use('/api/timeline', timelineRouter);
 app.use('/api/videos', videosRouter);
 app.use('/api/live', liveRouter);
 app.use('/api/pipeline', pipelineRouter);
+app.use('/api/events', eventsRouter);
+app.use('/api/jobs', jobsRouter);
 
 // Serve built Vite frontend in production
 app.use(express.static(FRONTEND_DIST_DIR));

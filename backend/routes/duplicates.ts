@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db } from '../database/db.js';
+import { ioCoordinator } from '../database/ioCoordinator.js';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
 import { mapVideo } from '../database/mappers.js';
 import type { DriveVideo } from '../types/index.js';
@@ -7,62 +7,72 @@ import type { DriveVideo } from '../types/index.js';
 const router = Router();
 router.use(...authedMiddleware);
 
-// GET /api/duplicates — detects duplicates based on normalized name and duration
+// GET /api/duplicates — detects duplicates using indexed v_user_duplicates view (single batch fetch, zero N+1)
 router.get('/', (req: AuthedRequest, res) => {
   const sub = req.user!.sub;
 
-  const groupRows = db
-    .prepare(
-      `SELECT
-         COALESCE(
-           NULLIF(md5_checksum, ''),
-           LOWER(
-             REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, ' 4K', ''), ' 1080p', ''), ' 720p', ''), ' 1440p', ''), ' UHD', '')
-           ) || '|' || CAST(ROUND(duration_seconds) AS TEXT)
-         ) AS dup_key,
-         MIN(name) AS norm_name,
-         GROUP_CONCAT(id) AS ids,
-         COUNT(*) AS copies
-       FROM videos
+  const result = ioCoordinator.dbRead('api:duplicates', (conn, stmt) => {
+    const groupRows = stmt(
+      `SELECT dup_signature, norm_name, copies, wasted_bytes
+       FROM v_user_duplicates
        WHERE user_id = ?
-       GROUP BY dup_key
-       HAVING copies > 1
-       ORDER BY copies DESC`,
-    )
-    .all(sub) as { dup_key: string; norm_name: string; ids: string; copies: number }[];
+       ORDER BY wasted_bytes DESC, copies DESC
+       LIMIT 200`,
+    ).all(sub) as Array<{
+      dup_signature: string;
+      norm_name: string;
+      copies: number;
+      wasted_bytes: number;
+    }>;
 
-  const result: Array<{
-    canonical: DriveVideo;
-    duplicates: DriveVideo[];
-    wastedBytes: number;
-    normName: string;
-  }> = [];
+    if (groupRows.length === 0) return [];
 
-  for (const group of groupRows) {
-    const idList = group.ids.split(',');
-    const placeholders = idList.map(() => '?').join(',');
-    const vRows = db
+    const sigs = groupRows.map((g) => g.dup_signature);
+    const placeholders = sigs.map(() => '?').join(',');
+    const allRows = conn
       .prepare(
         `SELECT * FROM videos
-         WHERE user_id = ? AND id IN (${placeholders})
+         WHERE user_id = ? AND dup_signature IN (${placeholders})
          ORDER BY size_bytes DESC`,
       )
-      .all(sub, ...idList) as any[];
+      .all(sub, ...sigs) as any[];
 
-    if (vRows.length <= 1) continue;
+    const bySig = new Map<string, any[]>();
+    for (const row of allRows) {
+      const sig = String(row.dup_signature || '');
+      let list = bySig.get(sig);
+      if (!list) {
+        list = [];
+        bySig.set(sig, list);
+      }
+      list.push(row);
+    }
 
-    const mapped = vRows.map(mapVideo);
-    // Highest quality/size is canonical, remaining are duplicates
-    const [canonical, ...duplicates] = mapped;
-    const wastedBytes = duplicates.reduce((acc, d) => acc + (d.sizeBytes || 0), 0);
+    const groups: Array<{
+      canonical: DriveVideo;
+      duplicates: DriveVideo[];
+      wastedBytes: number;
+      normName: string;
+    }> = [];
 
-    result.push({
-      canonical,
-      duplicates,
-      wastedBytes,
-      normName: group.norm_name,
-    });
-  }
+    for (const group of groupRows) {
+      const vRows = bySig.get(group.dup_signature);
+      if (!vRows || vRows.length <= 1) continue;
+
+      const mapped = vRows.map(mapVideo);
+      const [canonical, ...duplicates] = mapped;
+      const wastedBytes = duplicates.reduce((acc, d) => acc + (d.sizeBytes || 0), 0);
+
+      groups.push({
+        canonical,
+        duplicates,
+        wastedBytes,
+        normName: group.norm_name,
+      });
+    }
+
+    return groups;
+  });
 
   res.json({
     totalDuplicateGroups: result.length,

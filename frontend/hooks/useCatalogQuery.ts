@@ -3,6 +3,8 @@ import { api, type CatalogQueryResponse } from '../services/api';
 import type { ResolutionCategory, SortOption } from '../types';
 import type { GroupByOption } from '../components/gallery/FilterBar';
 
+export type AppTab = 'gallery' | 'ndi-studio' | 'analytics' | 'system';
+
 export interface CatalogFilterState {
   q: string;
   format: ResolutionCategory;
@@ -13,7 +15,7 @@ export interface CatalogFilterState {
   groupBy: GroupByOption;
   page: number;
   limit: number;
-  tab: 'gallery' | 'ndi-studio';
+  tab: AppTab;
 }
 
 function readStateFromUrl(): CatalogFilterState {
@@ -38,7 +40,10 @@ function readStateFromUrl(): CatalogFilterState {
     ? (rawGroup as GroupByOption)
     : 'none';
 
-  const rawTab = sp.get('tab') === 'ndi-studio' ? 'ndi-studio' : 'gallery';
+  const urlTab = sp.get('tab') || 'gallery';
+  const rawTab: AppTab = (['gallery', 'ndi-studio', 'analytics', 'system'].includes(urlTab)
+    ? urlTab
+    : 'gallery') as AppTab;
   const page = Math.max(1, Number(sp.get('page') || 1) || 1);
   const limit = Math.min(100, Math.max(4, Number(sp.get('limit') || 20) || 20));
 
@@ -131,6 +136,9 @@ export function useCatalogQuery(userId: string | null) {
         )
         .then((res) => {
           if (!controller.signal.aborted) {
+            if (typeof res.catalogVersion === 'number') {
+              lastVersionRef.current = res.catalogVersion;
+            }
             setData(res);
           }
         })
@@ -186,9 +194,21 @@ export function useCatalogQuery(userId: string | null) {
     }));
   }, []);
 
+  const lastVersionRef = useRef<number>(0);
+
   const refetch = useCallback(() => {
     setRefreshTick((t) => t + 1);
   }, []);
+
+  const handleCatalogDelta = useCallback(
+    (payload: { version?: number }) => {
+      if (typeof payload?.version === 'number' && payload.version <= lastVersionRef.current) {
+        return;
+      }
+      setRefreshTick((t) => t + 1);
+    },
+    [],
+  );
 
   return {
     filters,
@@ -198,5 +218,6 @@ export function useCatalogQuery(userId: string | null) {
     isLoading,
     error,
     refetch,
+    handleCatalogDelta,
   };
 }

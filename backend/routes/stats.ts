@@ -1,59 +1,52 @@
 import { Router } from 'express';
-import { db } from '../database/db.js';
+import { ioCoordinator } from '../database/ioCoordinator.js';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
 import { formatBytes, formatDuration } from '../database/mappers.js';
 
 const router = Router();
 router.use(...authedMiddleware);
 
-// GET /api/stats — aggregated catalog statistics calculated directly in SQLite
+// GET /api/stats — O(1) catalog summary + indexed views via readDb
 router.get('/', (req: AuthedRequest, res) => {
   const sub = req.user!.sub;
 
-  const row = db
-    .prepare(
+  const { row, formatsRows, topNamesRows } = ioCoordinator.dbRead('api:stats', (_conn, stmt) => {
+    const summaryRow = stmt(
       `SELECT
-         COUNT(*) AS total,
-         COALESCE(SUM(size_bytes), 0) AS total_bytes,
-         COALESCE(SUM(duration_seconds), 0) AS total_seconds,
-         COALESCE(SUM(CASE WHEN is_ultrawide = 1 THEN 1 ELSE 0 END), 0) AS ultrawide,
-         COALESCE(SUM(CASE WHEN is_4k = 1 THEN 1 ELSE 0 END), 0) AS uhd_4k,
-         COALESCE(SUM(CASE WHEN is_1440p = 1 THEN 1 ELSE 0 END), 0) AS qhd,
-         COALESCE(SUM(CASE WHEN is_1080p = 1 THEN 1 ELSE 0 END), 0) AS fhd,
-         COALESCE(SUM(CASE WHEN is_720p = 1 THEN 1 ELSE 0 END), 0) AS hd,
-         COALESCE(SUM(CASE WHEN is_vertical = 1 THEN 1 ELSE 0 END), 0) AS vertical
-       FROM videos
-       WHERE user_id = ?`,
-    )
-    .get(sub) as any;
+         COALESCE(total_videos, 0) AS total,
+         COALESCE(total_bytes, 0) AS total_bytes,
+         COALESCE(total_seconds, 0) AS total_seconds,
+         COALESCE(count_ultrawide, 0) AS ultrawide,
+         COALESCE(count_4k, 0) AS uhd_4k,
+         COALESCE(count_1440p, 0) AS qhd,
+         COALESCE(count_1080p, 0) AS fhd,
+         COALESCE(count_720p, 0) AS hd,
+         COALESCE(count_vertical, 0) AS vertical
+       FROM v_user_catalog_summary
+       WHERE user_id = ?
+       LIMIT 1`,
+    ).get(sub) as any;
+
+    const formats = stmt(
+      `SELECT format_key AS formato, video_count AS count
+       FROM v_user_format_distribution
+       WHERE user_id = ?
+       ORDER BY count DESC`,
+    ).all(sub) as Array<{ formato: string; count: number }>;
+
+    const topNames = stmt(
+      `SELECT theme AS nome_principal, video_count AS count
+       FROM v_user_top_themes
+       WHERE user_id = ?
+       ORDER BY count DESC
+       LIMIT 16`,
+    ).all(sub) as Array<{ nome_principal: string; count: number }>;
+
+    return { row: summaryRow ?? {}, formatsRows: formats, topNamesRows: topNames };
+  });
 
   const totalBytes = Number(row.total_bytes || 0);
   const totalSeconds = Number(row.total_seconds || 0);
-
-  const formatsRows = db
-    .prepare(
-      `SELECT
-         COALESCE(format_key, formato_resolucao, '1080P') AS formato,
-         COUNT(*) AS count
-       FROM videos
-       WHERE user_id = ?
-       GROUP BY COALESCE(format_key, formato_resolucao, '1080P')
-       ORDER BY count DESC`,
-    )
-    .all(sub) as Array<{ formato: string; count: number }>;
-
-  const topNamesRows = db
-    .prepare(
-      `SELECT
-         nome_principal,
-         COUNT(*) AS count
-       FROM videos
-       WHERE user_id = ? AND nome_principal IS NOT NULL AND nome_principal != ''
-       GROUP BY nome_principal
-       ORDER BY count DESC
-       LIMIT 16`,
-    )
-    .all(sub) as Array<{ nome_principal: string; count: number }>;
 
   const formatsMap: Record<string, number> = {};
   for (const f of formatsRows) {

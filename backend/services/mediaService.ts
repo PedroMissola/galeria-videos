@@ -9,6 +9,8 @@ import { db } from '../database/db.js';
 import { logger } from '../utils/logger.js';
 import { THUMB_CACHE_DIR } from '../config/paths.js';
 import { DriveAuthError, getValidDriveAccessToken } from './driveAuth.js';
+import { resourceGuard } from '../runtime/resourceGuard.js';
+import { eventBus } from '../runtime/eventBus.js';
 
 const MAX_CACHED_THUMBS = 1500;
 const THUMB_BUCKETS = [480, 640, 960, 1200] as const;
@@ -77,6 +79,7 @@ export async function streamVideoFromDrive(opts: {
   const abortController = new AbortController();
   const onClose = () => abortController.abort();
   req.on('close', onClose);
+  resourceGuard.beginStream();
 
   try {
     const driveUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(videoId)}?alt=media&supportsAllDrives=true`;
@@ -174,6 +177,7 @@ export async function streamVideoFromDrive(opts: {
       res.status(502).json({ error: 'Falha ao transmitir vídeo do Google Drive.' });
     }
   } finally {
+    resourceGuard.endStream();
     req.off('close', onClose);
   }
 }
@@ -260,11 +264,18 @@ export async function serveVideoThumbnail(opts: {
         const meta = (await metaRes.json()) as { thumbnailLink?: string };
         if (meta.thumbnailLink) {
           thumbLink = meta.thumbnailLink;
-          db.prepare('UPDATE videos SET thumbnail_link = ? WHERE user_id = ? AND id = ?').run(
-            thumbLink,
-            ownerUserId,
-            videoId,
-          );
+          try {
+            db.prepare('UPDATE videos SET thumbnail_link = ? WHERE user_id = ? AND id = ?').run(
+              thumbLink,
+              ownerUserId,
+              videoId,
+            );
+          } catch (dbErr) {
+            logger.warn('Failed to persist refreshed thumbnail_link', {
+              videoId,
+              error: (dbErr as Error).message,
+            });
+          }
           const candidate = await fetch(buildThumbUrl(thumbLink), {
             signal: AbortSignal.timeout(8000),
           });
@@ -273,8 +284,12 @@ export async function serveVideoThumbnail(opts: {
           }
         }
       }
-    } catch {
-      // Ignore and return 404 below
+    } catch (err) {
+      logger.warn('Failed to refresh thumbnail from Google Drive', {
+        videoId,
+        ownerUserId,
+        error: (err as Error).message,
+      });
     }
   }
 
@@ -293,4 +308,141 @@ export async function serveVideoThumbnail(opts: {
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'private, max-age=86400, stale-while-revalidate=604800');
   res.send(buffer);
+}
+
+export function getThumbnailCachePath(ownerUserId: string, videoId: string, width = 640): string {
+  const w = normalizeThumbWidth(width);
+  const cacheKey = crypto
+    .createHash('sha1')
+    .update(`${ownerUserId}:${videoId}:${w}`)
+    .digest('hex');
+  return path.join(THUMB_CACHE_DIR, `${cacheKey}.img`);
+}
+
+export function isThumbnailCached(ownerUserId: string, videoId: string, width = 640): boolean {
+  return fs.existsSync(getThumbnailCachePath(ownerUserId, videoId, width));
+}
+
+export async function pruneThumbCache(): Promise<number> {
+  try {
+    const entries = await fsp.readdir(THUMB_CACHE_DIR);
+    if (entries.length <= MAX_CACHED_THUMBS) return 0;
+
+    const stats = await Promise.all(
+      entries.map(async (name) => {
+        const full = path.join(THUMB_CACHE_DIR, name);
+        const st = await fsp.stat(full).catch(() => null);
+        return st ? { full, mtimeMs: st.mtimeMs } : null;
+      }),
+    );
+
+    const valid = stats.filter((s): s is { full: string; mtimeMs: number } => Boolean(s));
+    if (valid.length <= MAX_CACHED_THUMBS) return 0;
+
+    valid.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const toRemove = valid.slice(0, valid.length - MAX_CACHED_THUMBS);
+    await Promise.all(toRemove.map((f) => fsp.unlink(f.full).catch(() => {})));
+    return toRemove.length;
+  } catch {
+    return 0;
+  }
+}
+
+export async function warmThumbnailsForVideos(
+  ownerUserId: string,
+  videoIds: string[],
+  width = 640,
+  signal?: AbortSignal,
+): Promise<{ warmed: number; skipped: number }> {
+  const w = normalizeThumbWidth(width);
+  const h = Math.round(w * 0.5625);
+  let warmed = 0;
+  let skipped = 0;
+
+  const buildThumbUrl = (rawLink: string) => {
+    const base = rawLink.replace(/=[swh]\d+.*$/, '');
+    return `${base}=w${w}-h${h}-rw-nu`;
+  };
+
+  for (const videoId of videoIds) {
+    if (signal?.aborted) break;
+    // Yield if user started playing a video
+    if (resourceGuard.getTelemetry().activeMediaStreams > 0) break;
+
+    const cachePath = getThumbnailCachePath(ownerUserId, videoId, w);
+    if (fs.existsSync(cachePath)) {
+      skipped += 1;
+      continue;
+    }
+
+    const row = db
+      .prepare('SELECT thumbnail_link FROM videos WHERE user_id = ? AND id = ? LIMIT 1')
+      .get(ownerUserId, videoId) as { thumbnail_link?: string | null } | undefined;
+
+    if (!row) {
+      skipped += 1;
+      continue;
+    }
+
+    let imgRes: globalThis.Response | null = null;
+    if (row.thumbnail_link) {
+      try {
+        const c = await fetch(buildThumbUrl(row.thumbnail_link), {
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+        });
+        if (c.ok) imgRes = c;
+      } catch {}
+    }
+
+    if (!imgRes) {
+      try {
+        const token = await getValidDriveAccessToken(ownerUserId);
+        const metaRes = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+            videoId,
+          )}?fields=thumbnailLink&supportsAllDrives=true`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+          },
+        );
+        if (metaRes.ok) {
+          const meta = (await metaRes.json()) as { thumbnailLink?: string };
+          if (meta.thumbnailLink) {
+            try {
+              db.prepare('UPDATE videos SET thumbnail_link = ? WHERE user_id = ? AND id = ?').run(
+                meta.thumbnailLink,
+                ownerUserId,
+                videoId,
+              );
+            } catch {}
+            const c = await fetch(buildThumbUrl(meta.thumbnailLink), {
+              signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+            });
+            if (c.ok) imgRes = c;
+          }
+        }
+      } catch {
+        // Stop warming on auth error or network failure
+      }
+    }
+
+    if (imgRes) {
+      try {
+        const buf = Buffer.from(await imgRes.arrayBuffer());
+        await fsp.writeFile(cachePath, buf);
+        warmed += 1;
+        eventBus.emitToUser(ownerUserId, 'thumbnail:ready', { videoId, width: w });
+      } catch {
+        skipped += 1;
+      }
+    } else {
+      skipped += 1;
+    }
+  }
+
+  if (warmed > 0) {
+    pruneThumbCache().catch(() => {});
+  }
+  return { warmed, skipped };
 }

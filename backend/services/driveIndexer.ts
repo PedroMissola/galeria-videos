@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
-import { db } from '../database/db.js';
+import { bumpCatalogVersion, db } from '../database/db.js';
+import { computeDupSignatureJs } from '../database/enterpriseSchema.js';
+import { ioCoordinator } from '../database/ioCoordinator.js';
 import { logger } from '../utils/logger.js';
 import { driveApiJson } from './driveClient.js';
 import { classifyVideoSpecs } from './taxonomy.js';
 import { classifyVideoMetadata } from './videoClassifier.js';
 import { getValidDriveAccessToken } from './driveAuth.js';
+import { eventBus } from '../runtime/eventBus.js';
+import { jobOrchestrator } from '../runtime/jobOrchestrator.js';
 import type { DriveFolder } from '../types/index.js';
 
-const MAX_CONCURRENT_JOBS = 2;
 const BATCH_SIZE = 100;
 
 interface ScanJobRow {
@@ -29,10 +32,6 @@ interface ScanJobRow {
   updated_at: number;
 }
 
-const activeControllers = new Map<string, AbortController>();
-const jobQueue: string[] = [];
-let runningCount = 0;
-
 function updateJob(jobId: string, fields: Partial<ScanJobRow>) {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
@@ -42,6 +41,11 @@ function updateJob(jobId: string, fields: Partial<ScanJobRow>) {
     ...values,
     jobId,
   );
+
+  const updated = db.prepare('SELECT * FROM scan_jobs WHERE id = ?').get(jobId) as ScanJobRow | undefined;
+  if (updated) {
+    eventBus.emitToUser(updated.user_id, 'job:progress', { scanJob: updated });
+  }
 }
 
 async function poolAll<T, R>(
@@ -64,15 +68,7 @@ async function poolAll<T, R>(
   return results;
 }
 
-function upsertVideoAndPipelineBatch(
-  userId: string,
-  scanId: string,
-  items: Array<{ file: any; folderId: string; folderName: string; folderPath: string }>,
-) {
-  if (items.length === 0) return;
-
-  const insVideo = db.prepare(
-    `INSERT INTO videos (
+const SQL_INS_VIDEO = `INSERT INTO videos (
        user_id, id, name, mime_type, size_bytes, created_time, modified_time,
        thumbnail_link, web_view_link, web_content_link, width, height,
        duration_seconds, folder_id, folder_name, folder_path,
@@ -80,7 +76,7 @@ function upsertVideoAndPipelineBatch(
        aspect_ratio_key, resolution_key, format_key,
        is_ultrawide, is_4k, is_1440p, is_1080p, is_720p, is_vertical, is_square, is_4_3,
        nome_principal, formato_resolucao, tags_extraidas, categoria_agrupamento, extensao,
-       md5_checksum, seen_scan_id, cached_at
+       md5_checksum, dup_signature, seen_scan_id, cached_at
      ) VALUES (
        ?, ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?, ?,
@@ -89,7 +85,7 @@ function upsertVideoAndPipelineBatch(
        ?, ?, ?,
        ?, ?, ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?, ?,
-       ?, ?, unixepoch()
+       ?, ?, ?, unixepoch()
      )
      ON CONFLICT(user_id, id) DO UPDATE SET
        name                  = excluded.name,
@@ -125,12 +121,11 @@ function upsertVideoAndPipelineBatch(
        categoria_agrupamento = excluded.categoria_agrupamento,
        extensao              = excluded.extensao,
        md5_checksum          = excluded.md5_checksum,
+       dup_signature         = excluded.dup_signature,
        seen_scan_id          = excluded.seen_scan_id,
-       cached_at             = unixepoch()`,
-  );
+       cached_at             = unixepoch()`;
 
-  const insPipeline = db.prepare(
-    `INSERT INTO video_pipeline_metadata (
+const SQL_INS_PIPELINE = `INSERT INTO video_pipeline_metadata (
        user_id, video_id, nome_arquivo, nome_principal, formato_resolucao,
        tags_extraidas, tags_classificadas, categoria_agrupamento, extensao,
        prefixo, sufixo, is_regex_valid, processed_at
@@ -146,79 +141,96 @@ function upsertVideoAndPipelineBatch(
        prefixo               = excluded.prefixo,
        sufixo                = excluded.sufixo,
        is_regex_valid        = excluded.is_regex_valid,
-       processed_at          = unixepoch()`,
+       processed_at          = unixepoch()`;
+
+async function upsertVideoAndPipelineBatch(
+  userId: string,
+  scanId: string,
+  items: Array<{ file: any; folderId: string; folderName: string; folderPath: string }>,
+  signal?: AbortSignal,
+) {
+  if (items.length === 0) return;
+
+  await ioCoordinator.writeInChunks(
+    'drive-indexer:upsert',
+    items,
+    80,
+    (slice, _writer, stmt) => {
+      const insVideo = stmt(SQL_INS_VIDEO);
+      const insPipeline = stmt(SQL_INS_PIPELINE);
+
+      for (const { file, folderId, folderName, folderPath } of slice) {
+        const meta = file.videoMediaMetadata || {};
+        const rawWidth = Number(meta.width || 0);
+        const rawHeight = Number(meta.height || 0);
+        const durationMillis =
+          typeof meta.durationMillis === 'string'
+            ? parseInt(meta.durationMillis, 10)
+            : Number(meta.durationMillis || 0);
+        const durationSeconds = durationMillis > 0 ? durationMillis / 1000 : 0;
+
+        const specs = classifyVideoSpecs(file.name, rawWidth, rawHeight);
+        const cls = classifyVideoMetadata(file.name);
+        const dupSig = computeDupSignatureJs(file.name, durationSeconds, file.md5Checksum ?? null);
+
+        insVideo.run(
+          userId,
+          file.id,
+          file.name,
+          file.mimeType || 'video/mp4',
+          file.size ? parseInt(file.size, 10) || 0 : 0,
+          file.createdTime ?? file.modifiedTime ?? null,
+          file.modifiedTime ?? null,
+          file.thumbnailLink ?? null,
+          file.webViewLink ?? null,
+          file.webContentLink ?? null,
+          specs.width,
+          specs.height,
+          durationSeconds,
+          folderId,
+          folderName,
+          folderPath,
+          specs.resolutionLabel,
+          specs.aspectRatioLabel,
+          specs.aspectRatioKey,
+          specs.resolutionKey,
+          specs.formatKey,
+          specs.isUltrawide ? 1 : 0,
+          specs.is4K ? 1 : 0,
+          specs.is1440p ? 1 : 0,
+          specs.is1080p ? 1 : 0,
+          specs.is720p ? 1 : 0,
+          specs.isVertical ? 1 : 0,
+          specs.isSquare ? 1 : 0,
+          specs.is4_3 ? 1 : 0,
+          cls.nomePrincipal,
+          specs.formatKey,
+          JSON.stringify(cls.tagsExtraidas),
+          cls.categoriaAgrupamento,
+          cls.extensao,
+          file.md5Checksum ?? null,
+          dupSig,
+          scanId,
+        );
+
+        insPipeline.run(
+          userId,
+          file.id,
+          file.name,
+          cls.nomePrincipal,
+          specs.formatKey,
+          JSON.stringify(cls.tagsExtraidas),
+          JSON.stringify(cls.tagsClassificadas),
+          cls.categoriaAgrupamento,
+          cls.extensao,
+          cls.prefixo,
+          cls.sufixo,
+          cls.isRegexValid ? 1 : 0,
+        );
+      }
+    },
+    { priority: 'normal', signal },
   );
-
-  db.transaction(() => {
-    for (const { file, folderId, folderName, folderPath } of items) {
-      const meta = file.videoMediaMetadata || {};
-      const rawWidth = Number(meta.width || 0);
-      const rawHeight = Number(meta.height || 0);
-      const durationMillis =
-        typeof meta.durationMillis === 'string'
-          ? parseInt(meta.durationMillis, 10)
-          : Number(meta.durationMillis || 0);
-      const durationSeconds = durationMillis > 0 ? durationMillis / 1000 : 0;
-      const sizeBytes = parseInt(file.size || '0', 10) || 0;
-
-      const specs = classifyVideoSpecs(file.name, rawWidth, rawHeight);
-      const cls = classifyVideoMetadata(file.name);
-
-      insVideo.run(
-        userId,
-        file.id,
-        file.name,
-        file.mimeType || 'video/mp4',
-        sizeBytes,
-        file.createdTime ?? null,
-        file.modifiedTime ?? null,
-        file.thumbnailLink ?? null,
-        file.webViewLink ?? null,
-        file.webContentLink ?? null,
-        specs.width,
-        specs.height,
-        durationSeconds,
-        folderId,
-        folderName,
-        folderPath,
-        specs.resolutionLabel,
-        specs.aspectRatioLabel,
-        specs.aspectRatioKey,
-        specs.resolutionKey,
-        specs.formatKey,
-        specs.isUltrawide ? 1 : 0,
-        specs.is4K ? 1 : 0,
-        specs.is1440p ? 1 : 0,
-        specs.is1080p ? 1 : 0,
-        specs.is720p ? 1 : 0,
-        specs.isVertical ? 1 : 0,
-        specs.isSquare ? 1 : 0,
-        specs.is4_3 ? 1 : 0,
-        cls.nomePrincipal,
-        specs.formatKey,
-        JSON.stringify(cls.tagsExtraidas),
-        cls.categoriaAgrupamento,
-        cls.extensao,
-        file.md5Checksum ?? null,
-        scanId,
-      );
-
-      insPipeline.run(
-        userId,
-        file.id,
-        file.name,
-        cls.nomePrincipal,
-        specs.formatKey,
-        JSON.stringify(cls.tagsExtraidas),
-        JSON.stringify(cls.tagsClassificadas),
-        cls.categoriaAgrupamento,
-        cls.extensao,
-        cls.prefixo,
-        cls.sufixo,
-        cls.isRegexValid ? 1 : 0,
-      );
-    }
-  })();
 }
 
 function refreshSubfolderVideoCounts(userId: string) {
@@ -351,6 +363,7 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
 
   let videosProcessed = 0;
   let videosUpserted = 0;
+  const upsertedIds: string[] = [];
 
   await poolAll(folderChunks, 3, async (chunk) => {
     const parentQueries = chunk.map((id) => `'${id}' in parents`).join(' or ');
@@ -373,6 +386,7 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
 
       const files = data.files || [];
       const batchItems = files.map((file) => {
+        if (upsertedIds.length < 100) upsertedIds.push(file.id);
         const parentId = file.parents?.[0];
         const folder = parentId ? folderMap.get(parentId) : undefined;
         return {
@@ -383,10 +397,7 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
         };
       });
 
-      for (let i = 0; i < batchItems.length; i += BATCH_SIZE) {
-        const slice = batchItems.slice(i, i + BATCH_SIZE);
-        upsertVideoAndPipelineBatch(userId, job.id, slice);
-      }
+      await upsertVideoAndPipelineBatch(userId, job.id, batchItems, signal);
 
       videosProcessed += files.length;
       videosUpserted += files.length;
@@ -434,12 +445,130 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
     ).run(userId, rootFolderId, rootName, capturedStartPageToken);
   })();
 
+  const version = bumpCatalogVersion(userId, { markDirtyCount: videosUpserted });
+  eventBus.emitToUser(userId, 'catalog:delta', {
+    version,
+    source: 'drive-sync',
+    mode: 'full',
+    upserted: videosUpserted,
+    deleted: deletedCount,
+  });
+
   updateJob(job.id, {
     status: 'completed',
     phase: 'completed',
     videos_deleted: deletedCount,
     finished_at: Math.floor(Date.now() / 1000),
   });
+
+  return { mode: 'full' as const, videosUpserted, videosDeleted: deletedCount, upsertedIds };
+}
+
+async function discoverAndIndexSubtree(opts: {
+  userId: string;
+  scanId: string;
+  startFolder: DriveFolder;
+  folderMap: Map<string, DriveFolder>;
+  upsertFolder: any;
+  signal: AbortSignal;
+  upsertedIds: string[];
+}): Promise<number> {
+  const { userId, scanId, startFolder, folderMap, upsertFolder, signal, upsertedIds } = opts;
+  const discoveredIds: string[] = [startFolder.id];
+  const queue: string[] = [startFolder.id];
+
+  while (queue.length > 0) {
+    if (signal.aborted) throw new Error('AbortError');
+    const batch = queue.splice(0, 15);
+    const parentQueries = batch.map((id) => `'${id}' in parents`).join(' or ');
+    const query = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and (${parentQueries})`;
+
+    let pageToken: string | undefined;
+    do {
+      if (signal.aborted) throw new Error('AbortError');
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const data = await driveApiJson<{
+        files?: Array<{ id: string; name: string; parents?: string[] }>;
+        nextPageToken?: string;
+      }>({
+        userId,
+        path: `/files?q=${encodeURIComponent(
+          query,
+        )}&fields=nextPageToken,files(id,name,parents)&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`,
+        signal,
+      });
+
+      const batchFolders: DriveFolder[] = [];
+      for (const item of data.files || []) {
+        if (folderMap.has(item.id)) continue;
+        const parentId = item.parents?.[0];
+        const parentFolder = parentId ? folderMap.get(parentId) : undefined;
+        const fullPath = `${parentFolder ? parentFolder.path : startFolder.path} / ${item.name}`;
+        const fObj: DriveFolder = { id: item.id, name: item.name, parentId, path: fullPath };
+        folderMap.set(item.id, fObj);
+        queue.push(item.id);
+        discoveredIds.push(item.id);
+        batchFolders.push(fObj);
+      }
+
+      if (batchFolders.length > 0) {
+        db.transaction(() => {
+          for (const f of batchFolders) {
+            upsertFolder.run(userId, f.id, f.name, f.parentId ?? null, f.path, scanId);
+          }
+        })();
+      }
+
+      pageToken = data.nextPageToken;
+    } while (pageToken);
+  }
+
+  let subtreeVideosUpserted = 0;
+  const chunks: string[][] = [];
+  for (let i = 0; i < discoveredIds.length; i += 15) {
+    chunks.push(discoveredIds.slice(i, i + 15));
+  }
+
+  await poolAll(chunks, 3, async (chunk) => {
+    const parentQueries = chunk.map((id) => `'${id}' in parents`).join(' or ');
+    const query = `mimeType contains 'video/' and trashed = false and (${parentQueries})`;
+    let pageToken: string | undefined;
+
+    do {
+      if (signal.aborted) throw new Error('AbortError');
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const fields =
+        'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,thumbnailLink,webViewLink,webContentLink,iconLink,md5Checksum,videoMediaMetadata,parents)';
+
+      const data = await driveApiJson<{ files?: any[]; nextPageToken?: string }>({
+        userId,
+        path: `/files?q=${encodeURIComponent(query)}&fields=${encodeURIComponent(
+          fields,
+        )}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`,
+        signal,
+      });
+
+      const files = data.files || [];
+      const batchItems = files.map((file) => {
+        if (upsertedIds.length < 100) upsertedIds.push(file.id);
+        const parentId = file.parents?.[0];
+        const folder = parentId ? folderMap.get(parentId) : undefined;
+        return {
+          file,
+          folderId: folder?.id || parentId || startFolder.id,
+          folderName: folder?.name || startFolder.name,
+          folderPath: folder?.path || startFolder.path,
+        };
+      });
+
+      await upsertVideoAndPipelineBatch(userId, scanId, batchItems, signal);
+
+      subtreeVideosUpserted += files.length;
+      pageToken = data.nextPageToken;
+    } while (pageToken);
+  });
+
+  return subtreeVideosUpserted;
 }
 
 async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
@@ -477,6 +606,7 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
   let videosProcessed = 0;
   let videosUpserted = 0;
   let videosDeleted = 0;
+  const upsertedIds: string[] = [];
 
   const upsertFolder = db.prepare(
     `INSERT INTO subfolders (user_id, id, name, parent_id, path, video_count, seen_scan_id)
@@ -509,6 +639,7 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
     const changes = data.changes || [];
     const videosToUpsert: Array<{ file: any; folderId: string; folderName: string; folderPath: string }> = [];
     const idsToDelete: string[] = [];
+    const newlyAddedFolders: DriveFolder[] = [];
 
     for (const ch of changes) {
       const file = ch.file;
@@ -517,8 +648,24 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
       if (isRemoved) {
         idsToDelete.push(ch.fileId);
         if (folderMap.has(ch.fileId) && ch.fileId !== rootFolderId) {
+          const removedFolder = folderMap.get(ch.fileId)!;
           folderMap.delete(ch.fileId);
-          db.prepare('DELETE FROM subfolders WHERE user_id = ? AND id = ?').run(userId, ch.fileId);
+          db.transaction(() => {
+            db.prepare('DELETE FROM subfolders WHERE user_id = ? AND (id = ? OR path LIKE ?)').run(
+              userId,
+              ch.fileId,
+              `${removedFolder.path} / %`,
+            );
+            const delV = db
+              .prepare('DELETE FROM videos WHERE user_id = ? AND (folder_id = ? OR folder_path LIKE ?)')
+              .run(userId, ch.fileId, `${removedFolder.path} / %`);
+            videosDeleted += delV.changes;
+          })();
+          for (const [fId, fVal] of folderMap.entries()) {
+            if (fVal.path.startsWith(`${removedFolder.path} / `)) {
+              folderMap.delete(fId);
+            }
+          }
         }
         continue;
       }
@@ -528,20 +675,77 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
 
       if (file.mimeType === 'application/vnd.google-apps.folder') {
         if (parentFolder) {
+          const existingFolder = folderMap.get(file.id);
           const fullPath = `${parentFolder.path} / ${file.name}`;
-          folderMap.set(file.id, { id: file.id, name: file.name, parentId, path: fullPath });
+          const folderObj: DriveFolder = { id: file.id, name: file.name, parentId, path: fullPath };
+          folderMap.set(file.id, folderObj);
           upsertFolder.run(userId, file.id, file.name, parentId ?? null, fullPath, job.id);
+
+          if (!existingFolder) {
+            // New or moved-in folder: discover any pre-existing subfolders & videos inside it
+            newlyAddedFolders.push(folderObj);
+          } else if (existingFolder.path !== fullPath || existingFolder.name !== file.name) {
+            // Propagate folder rename/move to descendant subfolders and videos
+            const oldPath = existingFolder.path;
+            const oldPrefix = `${oldPath} / `;
+            const newPrefix = `${fullPath} / `;
+
+            db.transaction(() => {
+              db.prepare(
+                `UPDATE subfolders
+                 SET path = ? || SUBSTR(path, ?)
+                 WHERE user_id = ? AND path LIKE ?`,
+              ).run(newPrefix, oldPrefix.length + 1, userId, `${oldPrefix}%`);
+
+              db.prepare(
+                `UPDATE videos
+                 SET folder_name = ?, folder_path = ?
+                 WHERE user_id = ? AND folder_id = ?`,
+              ).run(file.name, fullPath, userId, file.id);
+
+              db.prepare(
+                `UPDATE videos
+                 SET folder_path = ? || SUBSTR(folder_path, ?)
+                 WHERE user_id = ? AND folder_path LIKE ?`,
+              ).run(newPrefix, oldPrefix.length + 1, userId, `${oldPrefix}%`);
+            })();
+
+            for (const [fId, fVal] of folderMap.entries()) {
+              if (fVal.path.startsWith(oldPrefix)) {
+                folderMap.set(fId, {
+                  ...fVal,
+                  path: `${newPrefix}${fVal.path.slice(oldPrefix.length)}`,
+                });
+              }
+            }
+          }
         } else if (folderMap.has(file.id) && file.id !== rootFolderId) {
           // Folder moved outside root tree
+          const movedOut = folderMap.get(file.id)!;
           folderMap.delete(file.id);
-          db.prepare('DELETE FROM subfolders WHERE user_id = ? AND id = ?').run(userId, file.id);
-          db.prepare('DELETE FROM videos WHERE user_id = ? AND folder_id = ?').run(userId, file.id);
+          db.transaction(() => {
+            db.prepare('DELETE FROM subfolders WHERE user_id = ? AND (id = ? OR path LIKE ?)').run(
+              userId,
+              file.id,
+              `${movedOut.path} / %`,
+            );
+            const delV = db
+              .prepare('DELETE FROM videos WHERE user_id = ? AND (folder_id = ? OR folder_path LIKE ?)')
+              .run(userId, file.id, `${movedOut.path} / %`);
+            videosDeleted += delV.changes;
+          })();
+          for (const [fId, fVal] of folderMap.entries()) {
+            if (fVal.path.startsWith(`${movedOut.path} / `)) {
+              folderMap.delete(fId);
+            }
+          }
         }
         continue;
       }
 
       if (typeof file.mimeType === 'string' && file.mimeType.startsWith('video/')) {
         if (parentFolder) {
+          if (upsertedIds.length < 100) upsertedIds.push(file.id);
           videosToUpsert.push({
             file,
             folderId: parentFolder.id,
@@ -553,6 +757,19 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
           idsToDelete.push(file.id);
         }
       }
+    }
+
+    for (const addedFolder of newlyAddedFolders) {
+      const addedCount = await discoverAndIndexSubtree({
+        userId,
+        scanId: job.id,
+        startFolder: addedFolder,
+        folderMap,
+        upsertFolder,
+        signal,
+        upsertedIds,
+      });
+      videosUpserted += addedCount;
     }
 
     if (idsToDelete.length > 0) {
@@ -568,7 +785,7 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
     }
 
     if (videosToUpsert.length > 0) {
-      upsertVideoAndPipelineBatch(userId, job.id, videosToUpsert);
+      await upsertVideoAndPipelineBatch(userId, job.id, videosToUpsert, signal);
       videosUpserted += videosToUpsert.length;
     }
 
@@ -605,61 +822,81 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
     }
   })();
 
+  const version =
+    videosUpserted > 0 || videosDeleted > 0
+      ? bumpCatalogVersion(userId, { markDirtyCount: videosUpserted })
+      : undefined;
+
+  if (version !== undefined) {
+    eventBus.emitToUser(userId, 'catalog:delta', {
+      version,
+      source: 'drive-sync',
+      mode: 'incremental',
+      upserted: videosUpserted,
+      deleted: videosDeleted,
+    });
+  }
+
   updateJob(job.id, {
     status: 'completed',
     phase: 'completed',
     finished_at: Math.floor(Date.now() / 1000),
   });
+
+  return { mode: 'incremental' as const, videosUpserted, videosDeleted, upsertedIds };
 }
 
-async function processQueue() {
-  while (runningCount < MAX_CONCURRENT_JOBS && jobQueue.length > 0) {
-    const jobId = jobQueue.shift()!;
-    const job = db.prepare('SELECT * FROM scan_jobs WHERE id = ?').get(jobId) as ScanJobRow | undefined;
-    if (!job || job.status === 'cancelled' || job.status === 'completed') continue;
+export async function executeDriveSyncJob(opts: {
+  scanJobId?: string;
+  userId: string;
+  rootFolderId: string;
+  rootFolderName: string;
+  forceFull: boolean;
+  signal: AbortSignal;
+}) {
+  const { userId, rootFolderId, rootFolderName, forceFull, signal } = opts;
 
-    runningCount += 1;
-    const controller = new AbortController();
-    activeControllers.set(job.user_id, controller);
+  let job: ScanJobRow | undefined;
+  if (opts.scanJobId) {
+    job = db.prepare('SELECT * FROM scan_jobs WHERE id = ?').get(opts.scanJobId) as ScanJobRow | undefined;
+  }
 
+  if (!job) {
+    const syncState = db
+      .prepare('SELECT root_folder_id, start_page_token FROM drive_sync_state WHERE user_id = ?')
+      .get(userId) as { root_folder_id?: string; start_page_token?: string } | undefined;
+
+    const canIncremental =
+      !forceFull &&
+      Boolean(syncState?.start_page_token) &&
+      syncState?.root_folder_id === rootFolderId;
+
+    const mode: 'full' | 'incremental' = canIncremental ? 'incremental' : 'full';
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO scan_jobs (id, user_id, root_folder_id, root_folder_name, mode, status, phase)
+       VALUES (?, ?, ?, ?, ?, 'running', 'starting')`,
+    ).run(id, userId, rootFolderId, rootFolderName, mode);
+    job = db.prepare('SELECT * FROM scan_jobs WHERE id = ?').get(id) as ScanJobRow;
+  } else {
     updateJob(job.id, { status: 'running', phase: 'starting', error_message: null });
+  }
 
-    (async () => {
-      try {
-        // Ensure valid token upfront before scanning
-        await getValidDriveAccessToken(job.user_id);
-
-        if (job.mode === 'incremental') {
-          await runIncrementalScan(job, controller.signal);
-        } else {
-          await runFullScan(job, controller.signal);
-        }
-
-        logger.info('Background drive scan completed', {
-          jobId: job.id,
-          userId: job.user_id,
-          mode: job.mode,
-        });
-      } catch (err: any) {
-        const isCancelled = controller.signal.aborted || err?.message === 'AbortError';
-        updateJob(job.id, {
-          status: isCancelled ? 'cancelled' : 'failed',
-          phase: isCancelled ? 'cancelled' : 'failed',
-          error_message: isCancelled ? 'Cancelado pelo usuário' : err?.message || 'Erro desconhecido na indexação',
-          finished_at: Math.floor(Date.now() / 1000),
-        });
-        logger.warn('Background drive scan ended with non-completed status', {
-          jobId: job.id,
-          userId: job.user_id,
-          cancelled: isCancelled,
-          error: err?.message,
-        });
-      } finally {
-        activeControllers.delete(job.user_id);
-        runningCount -= 1;
-        processQueue();
-      }
-    })();
+  try {
+    await getValidDriveAccessToken(userId);
+    if (job.mode === 'incremental') {
+      return await runIncrementalScan(job, signal);
+    }
+    return await runFullScan(job, signal);
+  } catch (err: any) {
+    const isCancelled = signal.aborted || err?.message === 'AbortError';
+    updateJob(job.id, {
+      status: isCancelled ? 'cancelled' : 'failed',
+      phase: isCancelled ? 'cancelled' : 'failed',
+      error_message: isCancelled ? 'Cancelado pelo usuário' : err?.message || 'Erro desconhecido na indexação',
+      finished_at: Math.floor(Date.now() / 1000),
+    });
+    throw err;
   }
 }
 
@@ -678,6 +915,17 @@ export function startScanJob(
     .get(userId) as ScanJobRow | undefined;
 
   if (existing) {
+    jobOrchestrator.enqueue({
+      userId,
+      type: 'drive-sync',
+      priority: 100,
+      payload: {
+        scanJobId: existing.id,
+        rootFolderId: existing.root_folder_id,
+        rootFolderName: existing.root_folder_name,
+        forceFull,
+      },
+    });
     return existing;
   }
 
@@ -699,8 +947,12 @@ export function startScanJob(
   ).run(id, userId, rootFolderId, rootFolderName, mode);
 
   const created = db.prepare('SELECT * FROM scan_jobs WHERE id = ?').get(id) as ScanJobRow;
-  jobQueue.push(id);
-  processQueue();
+  jobOrchestrator.enqueue({
+    userId,
+    type: 'drive-sync',
+    priority: 100,
+    payload: { scanJobId: id, rootFolderId, rootFolderName, forceFull },
+  });
   return created;
 }
 
@@ -733,9 +985,15 @@ export function getScanStatus(userId: string) {
 }
 
 export function cancelScanJob(userId: string): boolean {
-  const controller = activeControllers.get(userId);
-  if (controller) {
-    controller.abort();
+  const bgJobs = db
+    .prepare(
+      `SELECT id FROM background_jobs
+       WHERE user_id = ? AND type = 'drive-sync' AND status IN ('queued', 'running')`,
+    )
+    .all(userId) as Array<{ id: string }>;
+
+  for (const bg of bgJobs) {
+    jobOrchestrator.cancelJob(userId, bg.id);
   }
 
   const info = db
@@ -746,17 +1004,17 @@ export function cancelScanJob(userId: string): boolean {
     )
     .run(userId);
 
-  return info.changes > 0;
+  return info.changes > 0 || bgJobs.length > 0;
 }
 
 export function recoverInterruptedScanJobs() {
   const interrupted = db
     .prepare(
-      `SELECT id FROM scan_jobs
+      `SELECT * FROM scan_jobs
        WHERE status IN ('queued', 'running')
        ORDER BY started_at ASC`,
     )
-    .all() as Array<{ id: string }>;
+    .all() as ScanJobRow[];
 
   if (interrupted.length === 0) return;
 
@@ -766,12 +1024,19 @@ export function recoverInterruptedScanJobs() {
      WHERE status IN ('queued', 'running')`,
   ).run();
 
-  for (const row of interrupted) {
-    if (!jobQueue.includes(row.id)) {
-      jobQueue.push(row.id);
-    }
+  for (const job of interrupted) {
+    jobOrchestrator.enqueue({
+      userId: job.user_id,
+      type: 'drive-sync',
+      priority: 80,
+      payload: {
+        scanJobId: job.id,
+        rootFolderId: job.root_folder_id,
+        rootFolderName: job.root_folder_name,
+        forceFull: job.mode === 'full',
+      },
+    });
   }
 
-  logger.info('Recovered interrupted scan jobs on startup', { count: interrupted.length });
-  processQueue();
+  logger.info('Recovered interrupted scan jobs into orchestrator', { count: interrupted.length });
 }

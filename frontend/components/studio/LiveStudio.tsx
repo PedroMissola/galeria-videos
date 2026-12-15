@@ -17,32 +17,29 @@ import {
   Radio,
   Tv,
   Layers,
-  Sparkles,
-  Clock,
-  HardDrive,
   Trash2,
   ArrowUp,
   ArrowDown,
   RefreshCw,
   Plus,
   Monitor,
-  Flame,
-  ArrowLeft,
   Sliders,
-  Settings,
   RotateCcw,
   Zap,
   AlertTriangle,
   KeyRound,
+  Menu,
+  Download,
+  Search,
+  X,
+  Unplug,
 } from 'lucide-react';
 import { StudioSettingsPanel } from './StudioSettingsPanel';
 import {
   type StudioVideoConfig,
-  type StudioPreset,
   loadStudioConfig,
   saveStudioConfig,
   configToCssFilter,
-  configToObjectFit,
   formatTimecode,
   DEFAULT_STUDIO_CONFIG,
   areConfigsEqual,
@@ -92,23 +89,20 @@ export class PreviewErrorBoundary extends React.Component<ErrorBoundaryProps, Er
   render() {
     if (this.state.hasError) {
       return (
-        <div className="w-full min-h-[300px] flex flex-col items-center justify-center p-6 bg-zinc-950 border border-amber-600/50 rounded-2xl text-center gap-3 select-none">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center text-lg">
-            ⚠️
-          </div>
-          <h4 className="text-sm font-semibold text-zinc-100">
-            Seu navegador não suporta reprodução de vídeo por hardware
+        <div className="w-full min-h-[300px] flex flex-col items-center justify-center p-6 bg-neutral-950 border border-neutral-800 rounded-xl text-center gap-3 select-none">
+          <AlertTriangle className="w-6 h-6 text-neutral-400" />
+          <h4 className="text-sm font-medium text-neutral-100">
+            Reprodução por hardware indisponível
           </h4>
-          <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
-            A aceleração gráfica ou os adaptadores WebGL estão indisponíveis no momento.
-            O preview de vídeo continuará sendo executado em modo básico de compatibilidade de software.
+          <p className="text-xs text-neutral-500 max-w-md">
+            O preview continuará em modo de compatibilidade de software.
           </p>
           <button
             type="button"
             onClick={() => this.setState({ hasError: false })}
-            className="cursor-pointer px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors"
+            className="cursor-pointer px-3.5 py-2 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium transition-colors"
           >
-            Tentar Restaurar Visualização
+            Restaurar visualização
           </button>
         </div>
       );
@@ -124,7 +118,8 @@ interface LiveStudioProps {
   favorites: Set<string>;
   driveConnected: boolean;
   onConnectDrive?: () => Promise<any>;
-  onBackToGallery: () => void;
+  onBackToGallery?: () => void;
+  onOpenMobileMenu?: () => void;
 }
 
 export const LiveStudio: React.FC<LiveStudioProps> = ({
@@ -133,7 +128,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   groups,
   driveConnected,
   onConnectDrive,
-  onBackToGallery,
+  onOpenMobileMenu,
 }) => {
   const [liveChannel, setLiveChannel] = useState<string | null>(null);
   const [liveChannelKey, setLiveChannelKey] = useState<string | null>(null);
@@ -144,17 +139,17 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   const [playbackMode, setPlaybackMode] = useState<'loop-single' | 'loop-playlist' | 'sequential'>('loop-single');
   const [copiedLink, setCopiedLink] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
-  const [lastSyncTs, setLastSyncTs] = useState<number>(Date.now());
+  const [isRevoking, setIsRevoking] = useState(false);
+  const [isExportingM3u8, setIsExportingM3u8] = useState(false);
+  const [studioSearch, setStudioSearch] = useState('');
+  const [searchResults, setSearchResults] = useState<DriveVideo[]>([]);
+  const [isSearchingVideos, setIsSearchingVideos] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [liveSyncError, setLiveSyncError] = useState<string | null>(null);
   const [isReconnecting, setIsReconnecting] = useState(false);
-  // Configurações do Live (Program/Ao Vivo) transmitidas para o OBS
   const [liveConfig, setLiveConfig] = useState<StudioVideoConfig>(() => loadStudioConfig());
-  // Configurações do Preview (Staging/Ajustes) editadas no painel
   const [previewConfig, setPreviewConfig] = useState<StudioVideoConfig>(() => loadStudioConfig());
-  // Modo direto (aplica sem aprovação) ou modo estúdio (aprovação explícita via botão)
   const [autoApplyToLive, setAutoApplyToLive] = useState(false);
-  const [justAppliedToLive, setJustAppliedToLive] = useState(false);
 
   const hasPendingChanges = !areConfigsEqual(previewConfig, liveConfig);
   const pendingChangesList = getChangedConfigKeys(previewConfig, liveConfig);
@@ -173,27 +168,15 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     try {
       if (typeof window === 'undefined') return;
       const testCanvas = document.createElement('canvas');
-      // Pass clean options without powerPreference to prevent violations
       const gl =
         testCanvas.getContext('webgl', { preserveDrawingBuffer: false }) ||
         testCanvas.getContext('experimental-webgl');
 
       if (!gl) {
-        setHardwareVideoError(
-          'Seu navegador não suporta reprodução de vídeo por hardware ou aceleração gráfica. O preview será executado em modo de compatibilidade.',
-        );
+        setHardwareVideoError('Aceleração gráfica indisponível. Preview em modo de compatibilidade.');
       }
-    } catch (err: any) {
-      const msg = String(err?.message || err);
-      if (msg.includes('No available adapters') || msg.includes('adapter')) {
-        setHardwareVideoError(
-          'Seu navegador não suporta reprodução de vídeo por hardware (No available adapters). O sistema continuará em modo de compatibilidade.',
-        );
-      } else {
-        setHardwareVideoError(
-          'Seu navegador não suporta aceleração gráfica por hardware. Executando em modo de compatibilidade.',
-        );
-      }
+    } catch {
+      setHardwareVideoError('Aceleração gráfica indisponível. Preview em modo de compatibilidade.');
     }
   }, []);
 
@@ -226,7 +209,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     previewConfig.preservePitch,
   ]);
 
-  // When active video changes, reset error state and time
   useEffect(() => {
     setVideoPreviewError(false);
     setPreviewTime(0);
@@ -262,12 +244,10 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Persist approved studio config automatically
   useEffect(() => {
     saveStudioConfig(liveConfig);
   }, [liveConfig]);
 
-  // Push state to backend
   const pushState = useCallback(
     async (override?: {
       videoId?: string | null;
@@ -299,7 +279,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
           isLooping: looping,
           videoConfig: cfg,
         });
-        setLastSyncTs(Date.now());
         if (liveSyncError) setLiveSyncError(null);
       } catch (err: any) {
         const isAuthErr =
@@ -307,7 +286,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
           err?.message?.includes('não conectada') ||
           err?.message?.includes('401');
         if (isAuthErr) {
-          setLiveSyncError('Sessão do Google Drive expirada. Sincronização ao vivo pausada.');
+          setLiveSyncError('Sessão do Google Drive expirada.');
         } else {
           console.warn('Erro ao enviar estado live:', err);
         }
@@ -316,7 +295,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     [liveChannel, currentVideo?.id, isPlaying, isMuted, volume, playbackMode, liveConfig, liveSyncError],
   );
 
-  // Apply preview adjustments to live broadcast
   const handleApplyToLive = useCallback(() => {
     setLiveConfig(previewConfig);
     saveStudioConfig(previewConfig);
@@ -326,23 +304,18 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
       volume: previewConfig.volume,
       isLooping: previewConfig.loopMode === 'single',
     });
-    setJustAppliedToLive(true);
-    setTimeout(() => setJustAppliedToLive(false), 2000);
-    showToast('✓ Ajustes aplicados e transmitidos com sucesso para o Ao Vivo no OBS!');
+    showToast('Ajustes aplicados ao vivo.');
   }, [previewConfig, pushState]);
 
-  // Discard preview changes and revert to current live config
   const handleDiscardPreviewChanges = useCallback(() => {
     setPreviewConfig(liveConfig);
     setIsMuted(liveConfig.isMuted);
     setVolume(liveConfig.volume);
-    showToast('Ajustes do preview descartados. Retornado à versão ativa no Ao Vivo.');
+    showToast('Ajustes descartados.');
   }, [liveConfig]);
 
-  // Periodic heartbeat push every 3 seconds while studio is open
   useEffect(() => {
     if (!liveChannel) return;
-
     pushState();
     const timer = setInterval(() => {
       pushState();
@@ -350,7 +323,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     return () => clearInterval(timer);
   }, [liveChannel, pushState]);
 
-  // Automatically restore preview when Drive connection is restored
   useEffect(() => {
     if (driveConnected && liveChannel) {
       setLiveSyncError(null);
@@ -359,14 +331,12 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }
   }, [driveConnected, liveChannel, pushState]);
 
-  // Handle Play/Pause
   const togglePlayPause = () => {
     const nextPlaying = !isPlaying;
     setIsPlaying(nextPlaying);
     pushState({ isPlaying: nextPlaying });
   };
 
-  // Advance video
   const playNext = useCallback(() => {
     if (playlist.length === 0) return;
     let nextIndex = currentIndex + 1;
@@ -439,12 +409,15 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     if (!obsLink) return;
     navigator.clipboard.writeText(obsLink);
     setCopiedLink(true);
-    showToast('Link do OBS copiado para a área de transferência!');
+    showToast('Link do OBS copiado.');
     setTimeout(() => setCopiedLink(false), 2500);
   };
 
   const handleRegenerateChannel = async () => {
-    if (!confirm('Deseja gerar um novo link de transmissão? O link antigo no OBS será revogado imediatamente.')) {
+    if (
+      liveChannel &&
+      !confirm('Gerar novo link de transmissão? O link antigo no OBS será revogado.')
+    ) {
       return;
     }
     setIsRegenerating(true);
@@ -453,7 +426,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
       setLiveChannel(ch.channel);
       setLiveChannelKey(ch.key ?? null);
       localStorage.setItem('live_obs_channel', ch.channel);
-      showToast('Novo link gerado e acesso anterior revogado!');
+      showToast('Novo link gerado.');
       pushState();
     } catch {
       showToast('Erro ao regenerar canal.');
@@ -462,34 +435,103 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }
   };
 
+  const handleRevokeChannel = async () => {
+    if (!liveChannel) return;
+    if (
+      !confirm(
+        'Revogar o link OBS atual? O OBS perderá a conexão imediatamente até um novo canal ser criado.',
+      )
+    ) {
+      return;
+    }
+    setIsRevoking(true);
+    try {
+      await api.revokeLiveChannel(liveChannel);
+      localStorage.removeItem('live_obs_channel');
+      setLiveChannel(null);
+      setLiveChannelKey(null);
+      setIsPlaying(false);
+      showToast('Canal OBS revogado.');
+    } catch {
+      showToast('Erro ao revogar canal OBS.');
+    } finally {
+      setIsRevoking(false);
+    }
+  };
+
+  const handleExportM3u8 = async () => {
+    if (playlist.length === 0 || isExportingM3u8) return;
+    setIsExportingM3u8(true);
+    try {
+      const blob = await api.exportPlaylistM3u8();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'galeria-fundos-playlist.m3u8';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Playlist .m3u8 exportada.');
+    } catch {
+      showToast('Erro ao exportar playlist.');
+    } finally {
+      setIsExportingM3u8(false);
+    }
+  };
+
+  useEffect(() => {
+    const q = studioSearch.trim();
+    if (!q) {
+      setSearchResults([]);
+      setIsSearchingVideos(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsSearchingVideos(true);
+    const timer = setTimeout(() => {
+      api
+        .queryVideos({ q, limit: 12 }, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setSearchResults(res.items ?? []);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSearchResults([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setIsSearchingVideos(false);
+        });
+    }, 300);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [studioSearch]);
+
   return (
-    <div className="flex-1 flex flex-col max-w-7xl w-full mx-auto p-4 md:p-6 gap-6 selection:bg-emerald-600 selection:text-white">
+    <div className="flex-1 flex flex-col max-w-[1600px] w-full mx-auto p-4 sm:p-6 gap-5 selection:bg-white selection:text-black">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-18 right-6 z-50 bg-emerald-950 border border-emerald-600 text-emerald-200 px-4 py-2.5 rounded-xl shadow-2xl text-xs font-medium animate-in slide-in-from-top-3 flex items-center gap-2">
-          <Check className="w-4 h-4 text-emerald-400" />
+        <div className="fixed top-4 right-4 z-50 bg-neutral-950 border border-neutral-700 text-neutral-100 px-3.5 py-2 rounded-lg shadow-2xl text-xs font-medium flex items-center gap-2">
+          <Check className="w-3.5 h-3.5 text-white" />
           <span>{toastMessage}</span>
         </div>
       )}
 
-      {/* Drive Authorization Warning Banner */}
+      {/* Drive Warning Banner */}
       {(!driveConnected || liveSyncError) && (
-        <div className="bg-amber-950/80 border border-amber-500/50 rounded-2xl p-4 shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-200 text-xs animate-in slide-in-from-top-2 backdrop-blur-md">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/30">
-              <AlertTriangle className="w-5 h-5 animate-pulse" />
-            </div>
-            <div>
-              <p className="font-semibold text-amber-100 text-sm">
-                Autorização do Google Drive desconectada
-              </p>
-              <p className="text-amber-300/80 text-[11px] mt-0.5">
-                {liveSyncError || 'Conecte o Google Drive para transmitir mídia ao vivo para o OBS.'}
-              </p>
-            </div>
+        <div className="bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 text-neutral-200">
+            <AlertTriangle className="w-4 h-4 text-neutral-400 shrink-0" />
+            <span>{liveSyncError || 'Google Drive desconectado.'}</span>
           </div>
           {onConnectDrive && (
             <button
+              type="button"
               onClick={async () => {
                 if (isReconnecting) return;
                 setIsReconnecting(true);
@@ -497,71 +539,61 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                   await onConnectDrive();
                   setLiveSyncError(null);
                   setVideoPreviewError(false);
-                  showToast('Drive conectado com sucesso!');
+                  showToast('Drive conectado.');
                 } catch {
-                  showToast('Falha ao conectar Drive. Tente novamente.');
+                  showToast('Falha ao conectar Drive.');
                 } finally {
                   setIsReconnecting(false);
                 }
               }}
               disabled={isReconnecting}
-              className="cursor-pointer shrink-0 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors flex items-center gap-2 shadow-md shadow-amber-500/20 disabled:opacity-60"
+              className="cursor-pointer shrink-0 px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black font-medium text-xs transition-colors flex items-center gap-1.5 disabled:opacity-60"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span>{isReconnecting ? 'Reconectando...' : 'Reconectar Google Drive'}</span>
+              <span>{isReconnecting ? 'Reconectando...' : 'Conectar Drive'}</span>
             </button>
           )}
         </div>
       )}
 
-      {/* Top Banner: OBS Live Connection Bar */}
-      <div className="bg-gradient-to-r from-zinc-900 via-zinc-900 to-emerald-950/30 border border-emerald-500/30 rounded-2xl p-4 md:p-5 shadow-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 shrink-0">
-            <Radio className="w-5 h-5 animate-pulse" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-semibold text-zinc-100 tracking-tight">
-                Estúdio de Transmissão OBS Live
-              </h2>
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-medium border border-emerald-500/30 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                AO VIVO
-              </span>
-              {hasPendingChanges && (
-                <button
-                  onClick={handleApplyToLive}
-                  className="cursor-pointer text-[11px] px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold border border-amber-500/40 flex items-center gap-1.5 shadow-md shadow-amber-500/20 transition-all animate-pulse"
-                  title="Aplicar alterações do preview no canal do OBS"
-                >
-                  <Zap className="w-3 h-3 fill-current" />
-                  <span>Aprovar Ajustes</span>
-                </button>
-              )}
-            </div>
-            <p className="text-xs text-zinc-400">
-              Cole o link único como <strong className="text-zinc-200">Browser Source</strong> no OBS para transmissão em tempo real.
-            </p>
-          </div>
+      {/* Compact Top OBS Bar */}
+      <div className="bg-neutral-950 border border-neutral-900 rounded-xl px-4 py-3 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          {onOpenMobileMenu && (
+            <button
+              type="button"
+              onClick={onOpenMobileMenu}
+              aria-label="Abrir menu"
+              className="cursor-pointer lg:hidden p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white transition-colors"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
+          <Radio className="w-4 h-4 text-neutral-300 shrink-0" />
+          <h2 className="text-sm font-medium text-white">Estúdio OBS</h2>
+          {isPlaying && (
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-neutral-900 text-white border border-neutral-700 flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+              AO VIVO
+            </span>
+          )}
         </div>
 
-        {/* Action Controls for OBS Link */}
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           {liveChannel && (
-            <div className="flex items-center gap-2 bg-black/60 border border-zinc-800 rounded-xl px-3 py-1.5 text-xs font-mono text-zinc-300 max-w-full sm:max-w-md truncate">
-              <span className="text-zinc-500 select-none">URL:</span>
+            <div className="flex items-center gap-2 bg-black border border-neutral-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-neutral-400 max-w-full sm:max-w-xs truncate">
               <span className="truncate">{obsLink}</span>
             </div>
           )}
 
           <button
+            type="button"
             onClick={handleCopyObsLink}
             disabled={!liveChannel}
-            className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white text-xs font-semibold shadow-lg shadow-emerald-600/20 transition-all"
+            className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium transition-colors disabled:opacity-40"
           >
-            {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            <span>{copiedLink ? 'Copiado!' : 'Copiar Link para o OBS'}</span>
+            {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedLink ? 'Copiado' : 'Copiar link OBS'}</span>
           </button>
 
           {liveChannel && (
@@ -569,87 +601,89 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               href={`/live/${liveChannel}`}
               target="_blank"
               rel="noopener noreferrer"
-              title="Abrir página de transmissão no navegador para testar"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium border border-zinc-700 transition-colors"
+              title="Visualizar transmissão"
+              className="p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white border border-neutral-800 transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span>Visualizar</span>
             </a>
           )}
 
-          <button
-            onClick={handleRegenerateChannel}
-            disabled={isRegenerating}
-            title="Gerar um novo código para revogar links antigos"
-            className="cursor-pointer p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white border border-zinc-700 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRegenerating ? 'animate-spin' : ''}`} />
-          </button>
+          {liveChannel ? (
+            <>
+              <button
+                type="button"
+                onClick={handleRegenerateChannel}
+                disabled={isRegenerating || isRevoking}
+                title="Gerar novo link"
+                className="cursor-pointer p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-400 hover:text-white border border-neutral-800 transition-colors disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRegenerating ? 'animate-spin' : ''}`} />
+              </button>
 
-          <button
-            onClick={onBackToGallery}
-            className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-xs font-medium transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Voltar à Galeria</span>
-          </button>
+              <button
+                type="button"
+                onClick={handleRevokeChannel}
+                disabled={isRevoking || isRegenerating}
+                title="Revogar canal OBS"
+                className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white border border-neutral-800 text-xs transition-colors disabled:opacity-40"
+              >
+                <Unplug className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Revogar</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={handleRegenerateChannel}
+              disabled={isRegenerating}
+              className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium transition-colors disabled:opacity-40"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRegenerating ? 'animate-spin' : ''}`} />
+              <span>Criar canal OBS</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Main Studio Grid: Left Player & Right Playlist Queue */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Master Live Monitor & Playback Controls */}
+      {/* Main Studio Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left Column: Preview & Playback Controls */}
         <div className="lg:col-span-7 flex flex-col gap-3">
-          {/* Preview Monitor Header / Status Bar */}
+          {/* Preview Header */}
           <div className="flex items-center justify-between gap-2 px-1 text-xs">
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 font-semibold text-zinc-200">
-                <Monitor className="w-4 h-4 text-emerald-400" />
-                <span>Preview</span>
-              </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
-                {previewConfig.aspectPreset} ({previewConfig.outputWidth}×{previewConfig.outputHeight})
-              </span>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-                <span>{previewConfig.latencyMode === 'realtime' ? '⚡' : previewConfig.latencyMode === 'balanced' ? '⚖️' : '💎'}</span>
-                <span>{previewConfig.latencyMode}</span>
-              </span>
-              <span className="text-[10px] text-zinc-400 font-mono hidden md:inline">
-                {previewConfig.fillMode}
+            <div className="flex items-center gap-2">
+              <Monitor className="w-3.5 h-3.5 text-neutral-400" />
+              <span className="font-medium text-neutral-200">Preview</span>
+              <span className="text-[11px] font-mono text-neutral-500">
+                {previewConfig.aspectPreset} · {previewConfig.outputWidth}×{previewConfig.outputHeight}
               </span>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              {hasPendingChanges ? (
+            <div className="flex items-center gap-2">
+              {hasPendingChanges && (
                 <>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 animate-pulse">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                    <span>{pendingChangesList.length} ajuste{pendingChangesList.length === 1 ? '' : 's'} pendente{pendingChangesList.length === 1 ? '' : 's'}</span>
-                  </span>
                   <button
+                    type="button"
                     onClick={handleApplyToLive}
-                    className="cursor-pointer px-3 py-1 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/30 transition-all active:scale-[0.98] animate-pulse"
-                    title="Aprovar os ajustes de vídeo do preview e transmitir para o OBS"
+                    className="cursor-pointer px-2.5 py-1 rounded-lg bg-white hover:bg-neutral-200 text-black font-medium text-xs flex items-center gap-1 transition-colors"
                   >
-                    <Zap className="w-3.5 h-3.5 fill-current" />
-                    <span>Aplicar no Ao Vivo</span>
+                    <Zap className="w-3 h-3 fill-current" />
+                    <span>Aplicar no OBS</span>
                   </button>
                   <button
+                    type="button"
                     onClick={handleDiscardPreviewChanges}
-                    className="cursor-pointer text-[10px] text-zinc-400 hover:text-red-400 px-2 py-1 rounded-lg hover:bg-zinc-800 transition-colors"
-                    title="Descartar mudanças no Preview e voltar ao que está no ar"
+                    className="cursor-pointer text-[11px] text-neutral-400 hover:text-white px-2 py-1 rounded-lg hover:bg-neutral-900 transition-colors"
                   >
                     Descartar
                   </button>
                 </>
-              ) : (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 flex items-center gap-1">
-                  <Check className="w-3 h-3 text-emerald-400" />
-                  <span>Ao Vivo Sincronizado</span>
-                </span>
               )}
 
-              {(previewConfig.zoom !== 1 || previewConfig.offsetX !== 0 || previewConfig.offsetY !== 0 || previewConfig.padding !== 0) && (
+              {(previewConfig.zoom !== 1 ||
+                previewConfig.offsetX !== 0 ||
+                previewConfig.offsetY !== 0 ||
+                previewConfig.padding !== 0) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -660,96 +694,62 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                       saveStudioConfig(next);
                       pushState({ videoConfig: next });
                     }
-                    showToast('Enquadramento redefinido para 100%');
+                    showToast('Enquadramento redefinido.');
                   }}
-                  className="cursor-pointer text-[10px] text-zinc-400 hover:text-emerald-400 flex items-center gap-1 px-2 py-0.5 rounded-lg bg-zinc-900 border border-zinc-800 transition-colors shrink-0"
-                  title="Resetar zoom, margem e deslocamentos do enquadramento"
+                  className="cursor-pointer text-[11px] text-neutral-400 hover:text-white flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-950 border border-neutral-800 transition-colors"
+                  title="Resetar enquadramento"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>Reset ({previewConfig.zoom}×)</span>
+                  <span>{previewConfig.zoom}×</span>
                 </button>
               )}
             </div>
           </div>
 
-          {/* Hardware acceleration / WebGL warning banner if unavailable */}
           {hardwareVideoError && (
-            <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5 shadow-sm">
-              <span className="text-sm mt-0.5">⚠️</span>
-              <div>
-                <p className="font-semibold text-amber-100">Aviso de Renderização por Hardware</p>
-                <p className="text-[11px] text-amber-200/90 mt-0.5">{hardwareVideoError}</p>
-              </div>
+            <div className="px-3 py-2 rounded-lg bg-neutral-950 border border-neutral-800 text-neutral-400 text-xs flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{hardwareVideoError}</span>
             </div>
           )}
 
-          {/* Master Video Preview Container (Aspect Ratio Dinâmico com Formatação 9:16, 1:1, 4:3) */}
-          <div className="w-full flex items-center justify-center min-h-[340px] max-h-[500px] p-2 bg-zinc-950/80 rounded-2xl border border-zinc-800/80 shadow-inner">
+          {/* Master Video Preview */}
+          <div className="w-full flex items-center justify-center min-h-[320px] max-h-[480px] p-2 bg-neutral-950 rounded-xl border border-neutral-900">
             <PreviewErrorBoundary>
               <div
-                className="relative border border-zinc-800 rounded-xl overflow-hidden shadow-2xl flex items-center justify-center transition-all select-none"
+                className="relative border border-neutral-800 rounded-lg overflow-hidden flex items-center justify-center select-none"
                 style={{
                   aspectRatio: `${previewConfig.outputWidth} / ${previewConfig.outputHeight}`,
-                  maxHeight: '460px',
+                  maxHeight: '450px',
                   maxWidth: '100%',
-                  width: `min(100%, calc(460px * ${previewConfig.outputWidth} / ${previewConfig.outputHeight}))`,
+                  width: `min(100%, calc(450px * ${previewConfig.outputWidth} / ${previewConfig.outputHeight}))`,
                   backgroundColor: previewConfig.backgroundColor || '#000000',
                 }}
               >
-            {currentVideo ? (
-              <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
-                {!videoPreviewError && liveChannel ? (
-                  <video
-                    ref={previewVideoRef}
-                    key={currentVideo.id}
-                    src={`/api/media/${encodeURIComponent(currentVideo.id)}/stream`}
-                    poster={currentVideo.thumbnailLink}
-                    playsInline
-                    muted={previewConfig.isMuted}
-                    style={{
-                      objectFit: previewConfig.fillMode,
-                      objectPosition: `${previewConfig.alignX === 'left' ? '0%' : previewConfig.alignX === 'right' ? '100%' : '50%'} ${
-                        previewConfig.alignY === 'top' ? '0%' : previewConfig.alignY === 'bottom' ? '100%' : '50%'
-                      }`,
-                      filter: configToCssFilter(previewConfig),
-                      imageRendering: previewConfig.imageRendering,
-                      transform: `scale(${previewConfig.zoom}) translate(${previewConfig.offsetX}px, ${previewConfig.offsetY}px)`,
-                      transformOrigin: 'center center',
-                      width: '100%',
-                      height: '100%',
-                      padding: previewConfig.padding > 0 ? `${previewConfig.padding}px` : undefined,
-                      transition: 'transform 0.1s ease-out, object-position 0.1s ease-out, filter 0.1s ease-out',
-                    }}
-                    className="w-full h-full select-none"
-                    onTimeUpdate={(e) => {
-                      const v = e.currentTarget;
-                      setPreviewTime(v.currentTime);
-                      if (v.duration && !isNaN(v.duration)) {
-                        setPreviewDuration(v.duration);
-                      }
-                    }}
-                    onEnded={() => {
-                      if (previewConfig.loopMode === 'playlist') {
-                        playNext();
-                      } else if (previewConfig.loopMode === 'none') {
-                        setIsPlaying(false);
-                        pushState({ isPlaying: false });
-                      }
-                    }}
-                    onError={() => {
-                      setVideoPreviewError(true);
-                    }}
-                  />
-                ) : (
+                {currentVideo ? (
                   <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
-                    {currentVideo.thumbnailLink ? (
-                      <img
-                        src={currentVideo.thumbnailLink}
-                        alt={currentVideo.name}
+                    {!videoPreviewError && liveChannel ? (
+                      <video
+                        ref={previewVideoRef}
+                        key={currentVideo.id}
+                        src={`/api/media/${encodeURIComponent(currentVideo.id)}/stream`}
+                        poster={currentVideo.thumbnailLink}
+                        playsInline
+                        muted={previewConfig.isMuted}
                         style={{
                           objectFit: previewConfig.fillMode,
-                          objectPosition: `${previewConfig.alignX === 'left' ? '0%' : previewConfig.alignX === 'right' ? '100%' : '50%'} ${
-                            previewConfig.alignY === 'top' ? '0%' : previewConfig.alignY === 'bottom' ? '100%' : '50%'
+                          objectPosition: `${
+                            previewConfig.alignX === 'left'
+                              ? '0%'
+                              : previewConfig.alignX === 'right'
+                              ? '100%'
+                              : '50%'
+                          } ${
+                            previewConfig.alignY === 'top'
+                              ? '0%'
+                              : previewConfig.alignY === 'bottom'
+                              ? '100%'
+                              : '50%'
                           }`,
                           filter: configToCssFilter(previewConfig),
                           imageRendering: previewConfig.imageRendering,
@@ -758,175 +758,210 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                           width: '100%',
                           height: '100%',
                           padding: previewConfig.padding > 0 ? `${previewConfig.padding}px` : undefined,
+                          transition: 'transform 0.1s ease-out, object-position 0.1s ease-out, filter 0.1s ease-out',
                         }}
-                        className="w-full h-full select-none pointer-events-none"
+                        className="w-full h-full select-none"
+                        onTimeUpdate={(e) => {
+                          const v = e.currentTarget;
+                          setPreviewTime(v.currentTime);
+                          if (v.duration && !isNaN(v.duration)) {
+                            setPreviewDuration(v.duration);
+                          }
+                        }}
+                        onEnded={() => {
+                          if (previewConfig.loopMode === 'playlist') {
+                            playNext();
+                          } else if (previewConfig.loopMode === 'none') {
+                            setIsPlaying(false);
+                            pushState({ isPlaying: false });
+                          }
+                        }}
+                        onError={() => {
+                          setVideoPreviewError(true);
+                        }}
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-zinc-600 font-mono text-xs">
-                        Carregando stream de vídeo...
+                      <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
+                        {currentVideo.thumbnailLink ? (
+                          <img
+                            src={currentVideo.thumbnailLink}
+                            alt={currentVideo.name}
+                            style={{
+                              objectFit: previewConfig.fillMode,
+                              objectPosition: `${
+                                previewConfig.alignX === 'left'
+                                  ? '0%'
+                                  : previewConfig.alignX === 'right'
+                                  ? '100%'
+                                  : '50%'
+                              } ${
+                                previewConfig.alignY === 'top'
+                                  ? '0%'
+                                  : previewConfig.alignY === 'bottom'
+                                  ? '100%'
+                                  : '50%'
+                              }`,
+                              filter: configToCssFilter(previewConfig),
+                              imageRendering: previewConfig.imageRendering,
+                              transform: `scale(${previewConfig.zoom}) translate(${previewConfig.offsetX}px, ${previewConfig.offsetY}px)`,
+                              transformOrigin: 'center center',
+                              width: '100%',
+                              height: '100%',
+                              padding: previewConfig.padding > 0 ? `${previewConfig.padding}px` : undefined,
+                            }}
+                            className="w-full h-full select-none pointer-events-none"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-neutral-600 font-mono text-xs">
+                            Carregando...
+                          </div>
+                        )}
+                        {videoPreviewError && (
+                          <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center p-4 text-center z-20 gap-2.5">
+                            <p className="text-xs font-medium text-neutral-200">
+                              Stream indisponível no preview
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVideoPreviewError(false);
+                                if (previewVideoRef.current && liveChannel) {
+                                  previewVideoRef.current.src = `/api/media/${encodeURIComponent(currentVideo.id)}/stream?retry=${Date.now()}`;
+                                  previewVideoRef.current.load();
+                                }
+                              }}
+                              className="cursor-pointer px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium flex items-center gap-1.5 transition-colors"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>Reconectar</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
-                    {videoPreviewError && (
-                      <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center z-20">
-                        <p className="text-xs font-semibold text-zinc-200 mb-1">Preview em Modo Representativo</p>
-                        <p className="text-[10px] text-zinc-400 max-w-xs mb-3">
-                          Frame estático exibindo os mesmos ajustes de proporção, enquadramento e overlays.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setVideoPreviewError(false);
-                            if (previewVideoRef.current && liveChannel) {
-                              previewVideoRef.current.src = `/api/media/${encodeURIComponent(currentVideo.id)}/stream?retry=${Date.now()}`;
-                              previewVideoRef.current.load();
-                            }
-                          }}
-                          className="cursor-pointer px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-lg"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Reconectar Streaming</span>
-                        </button>
+
+                    {/* Safe Area */}
+                    {previewConfig.showSafeArea && (
+                      <div className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center">
+                        <div className="w-[93%] h-[93%] border border-white/40 border-dashed absolute" />
+                        <div className="w-[90%] h-[90%] border border-white/60 border-dashed absolute flex items-center justify-center">
+                          <div className="w-4 h-0.5 bg-white/60 absolute" />
+                          <div className="h-4 w-0.5 bg-white/60 absolute" />
+                        </div>
                       </div>
                     )}
-                  </div>
-                )}
 
-                {/* ═══════ OVERLAYS & GUIAS EM TEMPO REAL NO PREVIEW ═══════ */}
+                    {/* Rule of Thirds Grid */}
+                    {previewConfig.showGrid && (
+                      <div className="absolute inset-0 pointer-events-none z-30 grid grid-cols-3 grid-rows-3">
+                        <div className="border-r border-b border-white/25" />
+                        <div className="border-r border-b border-white/25" />
+                        <div className="border-b border-white/25" />
+                        <div className="border-r border-b border-white/25" />
+                        <div className="border-r border-b border-white/25" />
+                        <div className="border-b border-white/25" />
+                        <div className="border-r border-white/25" />
+                        <div className="border-r border-white/25" />
+                        <div />
+                      </div>
+                    )}
 
-                {/* 1. Safe Area (Action Safe 93% + Title Safe 90% com Mira) */}
-                {previewConfig.showSafeArea && (
-                  <div className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center">
-                    {/* Action Safe (93%) */}
-                    <div className="w-[93%] h-[93%] border border-cyan-400/60 border-dashed absolute flex items-center justify-center">
-                      <span className="absolute top-1 left-2 text-[9px] font-mono text-cyan-300 uppercase bg-black/75 px-1 py-0.5 rounded shadow">
-                        Action Safe (93%)
+                    {/* Timecode Overlay */}
+                    {previewConfig.showTimecode && (
+                      <div className="absolute bottom-3 right-3 z-40 pointer-events-none bg-black/80 px-2.5 py-1 rounded-md border border-white/15 text-[11px] font-mono text-white">
+                        {formatTimecode(previewTime)} / {formatTimecode(previewDuration)}
+                      </div>
+                    )}
+
+                    {/* Title Overlay */}
+                    {previewConfig.showTitle && (
+                      <div className="absolute top-3 right-3 z-40 pointer-events-none bg-black/80 px-2.5 py-1 rounded-md border border-white/15 text-xs font-medium text-white max-w-xs truncate">
+                        {currentVideo.name}
+                      </div>
+                    )}
+
+                    {/* Status Corner */}
+                    <div className="absolute top-3 left-3 z-40 pointer-events-none flex items-center gap-1.5 bg-black/80 px-2 py-1 rounded-md border border-white/10 text-[10px] font-mono text-neutral-200">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          hasPendingChanges
+                            ? 'bg-neutral-400 animate-ping'
+                            : isPlaying
+                            ? 'bg-white animate-pulse'
+                            : 'bg-neutral-600'
+                        }`}
+                      />
+                      <span>
+                        {hasPendingChanges ? 'PREVIEW' : isPlaying ? 'AO VIVO' : 'PAUSA'}
                       </span>
                     </div>
-                    {/* Title Safe (90%) */}
-                    <div className="w-[90%] h-[90%] border border-yellow-400/70 border-dashed absolute flex items-center justify-center">
-                      <span className="absolute top-1 left-2 text-[9px] font-mono text-yellow-300 uppercase bg-black/75 px-1 py-0.5 rounded shadow">
-                        Title Safe (90%)
-                      </span>
-                      {/* Mira central */}
-                      <div className="w-5 h-0.5 bg-yellow-400/80 absolute" />
-                      <div className="h-5 w-0.5 bg-yellow-400/80 absolute" />
-                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center text-center p-6 text-neutral-500 gap-2">
+                    <Tv className="w-9 h-9 text-neutral-700" />
+                    <p className="text-xs font-medium text-neutral-400">Nenhum vídeo na fila</p>
                   </div>
                 )}
-
-                {/* 2. Grade de Terços (Rule of Thirds) */}
-                {previewConfig.showGrid && (
-                  <div className="absolute inset-0 pointer-events-none z-30 grid grid-cols-3 grid-rows-3">
-                    <div className="border-r border-b border-white/25" />
-                    <div className="border-r border-b border-white/25" />
-                    <div className="border-b border-white/25" />
-                    <div className="border-r border-b border-white/25" />
-                    <div className="border-r border-b border-white/25" />
-                    <div className="border-b border-white/25" />
-                    <div className="border-r border-b border-white/25" />
-                    <div className="border-r border-b border-white/25" />
-                    <div />
-                  </div>
-                )}
-
-                {/* 3. Timecode Overlay */}
-                {previewConfig.showTimecode && (
-                  <div className="absolute bottom-3 right-3 z-40 pointer-events-none bg-black/85 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/20 text-[11px] font-mono text-white shadow-xl flex items-center gap-1.5">
-                    <Clock className="w-3 h-3 text-cyan-400" />
-                    <span>{formatTimecode(previewTime)} / {formatTimecode(previewDuration)}</span>
-                  </div>
-                )}
-
-                {/* 4. Nome / Título do Vídeo Overlay */}
-                {previewConfig.showTitle && (
-                  <div className="absolute top-3 right-3 z-40 pointer-events-none bg-black/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/20 text-xs font-medium text-white shadow-xl max-w-xs truncate flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span className="truncate">{currentVideo.name}</span>
-                  </div>
-                )}
-
-                {/* 5. Live Indicator Corner */}
-                <div className="absolute top-3 left-3 z-40 pointer-events-none flex items-center gap-2 bg-black/80 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/10 text-xs text-white">
-                  <span className={`w-2 h-2 rounded-full ${hasPendingChanges ? 'bg-amber-400 animate-ping' : isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'}`} />
-                  <span className="font-semibold text-[11px] tracking-wide">
-                    {hasPendingChanges ? 'PREVIEW (NÃO TRANSMITIDO)' : isPlaying ? 'AO VIVO / NO AR' : 'PREVIEW EM PAUSA'}
-                  </span>
-                  <span className="text-[10px] text-zinc-400 font-mono border-l border-zinc-700 pl-1.5">{previewConfig.aspectPreset}</span>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center text-center p-6 text-zinc-500 gap-3">
-                <Tv className="w-12 h-12 text-zinc-700" />
-                <p className="text-sm font-medium text-zinc-400">Nenhum vídeo em reprodução</p>
-                <p className="text-xs text-zinc-600 max-w-xs">
-                  Adicione vídeos à fila na lista ao lado ou na galeria para iniciar a transmissão e testar os ajustes no preview.
-                </p>
-              </div>
-            )}
               </div>
             </PreviewErrorBoundary>
           </div>
 
-          {/* Master Playout Controls */}
-          <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 flex flex-col gap-3 backdrop-blur-sm">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-zinc-100 truncate">
-                  {currentVideo ? currentVideo.name : 'Nenhum vídeo ativo'}
-                </h3>
-                <p className="text-[11px] text-zinc-400">
-                  {currentVideo ? `${currentVideo.resolutionLabel} • ${currentVideo.sizeFormatted} • ${currentVideo.folderName}` : 'Selecione um item da fila'}
+          {/* Playback Controls */}
+          <div className="bg-neutral-950 border border-neutral-900 rounded-xl p-3.5 flex flex-col gap-3">
+            <div className="min-w-0">
+              <h3 className="text-xs font-medium text-neutral-100 truncate">
+                {currentVideo ? currentVideo.name : 'Nenhum vídeo selecionado'}
+              </h3>
+              {currentVideo && (
+                <p className="text-[11px] text-neutral-500 font-mono mt-0.5 truncate">
+                  {currentVideo.resolutionLabel} · {currentVideo.sizeFormatted} · {currentVideo.folderName}
                 </p>
-              </div>
-
-              {/* Status Indicator */}
-              <div className="flex items-center gap-2 text-xs text-zinc-400 font-mono">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>Sync OBS: {Math.max(1, Math.round((Date.now() - lastSyncTs) / 1000))}s atrás</span>
-              </div>
+              )}
             </div>
 
-            {/* Controls Bar */}
-            <div className="flex items-center justify-between pt-2 border-t border-zinc-800/80 gap-3 flex-wrap">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between pt-2.5 border-t border-neutral-900 gap-3 flex-wrap">
+              <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   onClick={playPrevious}
                   disabled={playlist.length <= 1}
-                  className="cursor-pointer p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 transition-colors"
-                  title="Vídeo anterior"
+                  className="cursor-pointer p-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-300 disabled:opacity-40 transition-colors"
+                  title="Anterior"
                 >
-                  <SkipBack className="w-4 h-4" />
+                  <SkipBack className="w-3.5 h-3.5" />
                 </button>
 
                 <button
+                  type="button"
                   onClick={togglePlayPause}
                   disabled={!currentVideo}
-                  className="cursor-pointer px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/20 disabled:opacity-40 transition-all"
+                  className="cursor-pointer px-3.5 py-2 rounded-lg bg-white hover:bg-neutral-200 text-black font-medium text-xs flex items-center gap-1.5 disabled:opacity-40 transition-colors"
                 >
                   {isPlaying ? (
                     <>
-                      <Pause className="w-4 h-4" />
+                      <Pause className="w-3.5 h-3.5" />
                       <span>Pausar</span>
                     </>
                   ) : (
                     <>
-                      <Play className="w-4 h-4 fill-current" />
+                      <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Transmitir</span>
                     </>
                   )}
                 </button>
 
                 <button
+                  type="button"
                   onClick={playNext}
                   disabled={playlist.length <= 1}
-                  className="cursor-pointer p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 transition-colors"
-                  title="Próximo vídeo"
+                  className="cursor-pointer p-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-300 disabled:opacity-40 transition-colors"
+                  title="Próximo"
                 >
-                  <SkipForward className="w-4 h-4" />
+                  <SkipForward className="w-3.5 h-3.5" />
                 </button>
 
-                {/* Loop Mode Switcher */}
                 <button
+                  type="button"
                   onClick={() => {
                     const nextMode =
                       playbackMode === 'loop-single'
@@ -937,58 +972,41 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     setPlaybackMode(nextMode);
                     pushState({ isLooping: nextMode === 'loop-single' });
                   }}
-                  className={`cursor-pointer px-2.5 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                    playbackMode === 'loop-single'
-                      ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
-                      : playbackMode === 'loop-playlist'
-                      ? 'bg-purple-600/20 border-purple-500/40 text-purple-300'
-                      : 'bg-zinc-800 border-zinc-700 text-zinc-400'
-                  }`}
+                  className="cursor-pointer px-2.5 py-1.5 rounded-lg border border-neutral-800 bg-neutral-900 hover:bg-neutral-800 text-neutral-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
                   title="Modo de repetição"
                 >
                   {playbackMode === 'loop-single' ? (
                     <>
                       <Repeat1 className="w-3.5 h-3.5" />
-                      <span>Loop Vídeo</span>
+                      <span>Loop vídeo</span>
                     </>
                   ) : playbackMode === 'loop-playlist' ? (
                     <>
                       <Repeat className="w-3.5 h-3.5" />
-                      <span>Loop Fila</span>
+                      <span>Loop fila</span>
                     </>
                   ) : (
                     <span>Sequencial</span>
                   )}
                 </button>
-
-                {hasPendingChanges && (
-                  <button
-                    onClick={handleApplyToLive}
-                    className="cursor-pointer px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-600/30 transition-all active:scale-[0.98] animate-pulse"
-                    title="Aprovar os ajustes de vídeo do preview e enviar ao vivo para o OBS"
-                  >
-                    <Zap className="w-3.5 h-3.5 fill-current" />
-                    <span>Aplicar no Ao Vivo ({pendingChangesList.length})</span>
-                  </button>
-                )}
               </div>
 
-              {/* Audio Controls */}
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => {
                     const nextMuted = !isMuted;
                     setIsMuted(nextMuted);
                     pushState({ isMuted: nextMuted });
                   }}
-                  className={`cursor-pointer p-2 rounded-xl border transition-colors ${
+                  className={`cursor-pointer p-1.5 rounded-lg border transition-colors ${
                     isMuted
-                      ? 'bg-zinc-800 border-zinc-700 text-zinc-400'
-                      : 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                      ? 'bg-neutral-900 border-neutral-800 text-neutral-400'
+                      : 'bg-white border-white text-black'
                   }`}
-                  title={isMuted ? 'Áudio mudo no OBS' : 'Áudio ativo no OBS'}
+                  title={isMuted ? 'Mudo' : 'Áudio ativo'}
                 >
-                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 </button>
 
                 <input
@@ -1002,7 +1020,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     setVolume(val);
                     pushState({ volume: val });
                   }}
-                  className="w-20 accent-emerald-500 cursor-pointer"
+                  className="w-20 accent-white cursor-pointer"
                   title={`Volume: ${Math.round(volume * 100)}%`}
                 />
               </div>
@@ -1010,38 +1028,41 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Playlist Queue Management OR Video Settings Panel */}
-        <div className="lg:col-span-5 flex flex-col gap-4">
-          {/* Column Switcher Tabs */}
-          <div className="flex items-center justify-between gap-2 bg-zinc-900/80 border border-zinc-800 rounded-2xl p-1.5 backdrop-blur-sm">
-            <div className="flex items-center gap-1.5 flex-1">
-              <button
-                onClick={() => setActiveRightTab('queue')}
-                className={`cursor-pointer flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
-                  activeRightTab === 'queue'
-                    ? 'bg-zinc-800 text-white shadow-md shadow-black/40 border border-zinc-700'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Fila ({playlist.length})</span>
-              </button>
+        {/* Right Column: Queue or Settings */}
+        <div className="lg:col-span-5 flex flex-col gap-3">
+          <div className="grid grid-cols-2 gap-1 bg-neutral-950 border border-neutral-900 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => setActiveRightTab('queue')}
+              className={`cursor-pointer py-1.5 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
+                activeRightTab === 'queue'
+                  ? 'bg-white text-black'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Fila ({playlist.length})</span>
+            </button>
 
-              <button
-                onClick={() => setActiveRightTab('settings')}
-                className={`cursor-pointer flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all relative ${
-                  activeRightTab === 'settings'
-                    ? 'bg-blue-600/30 text-blue-200 shadow-md shadow-blue-900/20 border border-blue-500/40'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
-                }`}
-              >
-                <Sliders className="w-3.5 h-3.5 text-blue-400" />
-                <span>Ajustes de Vídeo</span>
-                {hasPendingChanges && (
-                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                )}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setActiveRightTab('settings')}
+              className={`cursor-pointer py-1.5 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-2 transition-colors relative ${
+                activeRightTab === 'settings'
+                  ? 'bg-white text-black'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Ajustes</span>
+              {hasPendingChanges && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    activeRightTab === 'settings' ? 'bg-black' : 'bg-white'
+                  }`}
+                />
+              )}
+            </button>
           </div>
 
           {activeRightTab === 'settings' ? (
@@ -1090,149 +1111,237 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     volume: DEFAULT_STUDIO_CONFIG.volume,
                     isLooping: true,
                   });
-                  showToast('Ajustes restaurados para o padrão Full HD 16:9 no Ao Vivo');
+                  showToast('Ajustes restaurados.');
                 } else {
-                  showToast('Ajustes restaurados no Preview. Clique em "Aplicar no Ao Vivo" para transmitir.');
+                  showToast('Ajustes restaurados no preview.');
                 }
               }}
             />
           ) : (
-            <div className="flex flex-col gap-4 bg-zinc-900/40 border border-zinc-800 rounded-2xl p-4 md:p-5 backdrop-blur-sm">
-              <div className="flex items-center justify-between gap-3 pb-3 border-b border-zinc-800">
+            <div className="flex flex-col gap-3 bg-neutral-950 border border-neutral-900 rounded-xl p-4">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-neutral-900">
+                <span className="text-xs font-medium text-neutral-200">
+                  Fila ({playlist.length})
+                </span>
+
                 <div className="flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-emerald-400" />
-                  <h3 className="text-sm font-semibold text-zinc-100">Fila de Transmissão</h3>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 font-mono">
-                    {playlist.length}
-                  </span>
+                  {playlist.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleExportM3u8}
+                        disabled={isExportingM3u8}
+                        title="Exportar playlist em formato .m3u8"
+                        className="cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-md bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-[11px] text-neutral-300 hover:text-white transition-colors disabled:opacity-40"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>.m3u8</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (confirm('Limpar toda a fila do estúdio?')) {
+                            onUpdatePlaylist([]);
+                            pushState({ videoId: null, isPlaying: false });
+                          }
+                        }}
+                        className="cursor-pointer text-[11px] text-neutral-500 hover:text-white transition-colors"
+                      >
+                        Limpar
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Inline Studio Video Search */}
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={studioSearch}
+                    onChange={(e) => setStudioSearch(e.target.value)}
+                    placeholder="Buscar vídeo para adicionar à fila..."
+                    className="w-full pl-8 pr-8 py-1.5 rounded-lg bg-black border border-neutral-800 focus:border-neutral-600 text-xs text-neutral-100 placeholder:text-neutral-600 outline-none transition-colors"
+                  />
+                  {studioSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setStudioSearch('')}
+                      className="cursor-pointer absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-neutral-500 hover:text-white"
+                      title="Limpar busca"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
-                {playlist.length > 0 && (
-                  <button
-                    onClick={() => {
-                      if (confirm('Limpar toda a fila do estúdio?')) {
-                        onUpdatePlaylist([]);
-                        pushState({ videoId: null, isPlaying: false });
-                      }
-                    }}
-                    className="cursor-pointer text-xs text-zinc-500 hover:text-red-400 transition-colors"
-                  >
-                    Limpar Fila
-                  </button>
+                {studioSearch.trim() !== '' && (
+                  <div className="rounded-lg bg-black border border-neutral-800 max-h-44 overflow-y-auto scrollbar-thin divide-y divide-neutral-900">
+                    {isSearchingVideos ? (
+                      <p className="py-3 text-center text-[11px] text-neutral-500">Buscando...</p>
+                    ) : searchResults.length === 0 ? (
+                      <p className="py-3 text-center text-[11px] text-neutral-500">
+                        Nenhum vídeo encontrado.
+                      </p>
+                    ) : (
+                      searchResults.map((v) => {
+                        const alreadyAdded = playlist.some((p) => p.id === v.id);
+                        return (
+                          <div
+                            key={v.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-neutral-900/60"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <img
+                                src={`/api/media/${encodeURIComponent(v.id)}/thumbnail?w=320`}
+                                alt=""
+                                className="w-9 h-6 rounded object-cover bg-neutral-900 border border-neutral-800 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-[11px] text-neutral-200 truncate">{v.name}</p>
+                                <p className="text-[10px] text-neutral-500 font-mono">
+                                  {v.resolutionLabel} · {v.sizeFormatted}
+                                </p>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUpdatePlaylist([...playlist, v]);
+                                showToast(`"${v.name}" adicionado à fila.`);
+                              }}
+                              className="cursor-pointer shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-neutral-900 hover:bg-white hover:text-black border border-neutral-800 text-[11px] text-neutral-200 transition-colors"
+                              title={alreadyAdded ? 'Adicionar novamente' : 'Adicionar à fila'}
+                            >
+                              {alreadyAdded ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              <span>Add</span>
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
                 )}
               </div>
 
-          {/* Queue Items List */}
-          <div className="flex-1 overflow-y-auto max-h-[500px] space-y-2 pr-1">
-            {playlist.length === 0 ? (
-              <div className="py-16 text-center text-zinc-500 text-xs flex flex-col items-center gap-2">
-                <Layers className="w-8 h-8 text-zinc-700" />
-                <p>Nenhum vídeo na fila de transmissão</p>
-                <p className="text-[11px] text-zinc-600">
-                  Adicione vídeos abaixo ou pela galeria para montar sua programação.
-                </p>
-              </div>
-            ) : (
-              playlist.map((video, index) => {
-                const isActive = index === currentIndex;
-                return (
-                  <div
-                    key={`${video.id}-${index}`}
-                    onClick={() => handleSelectVideo(index)}
-                    className={`cursor-pointer group flex items-center justify-between gap-3 p-2.5 rounded-xl border transition-all ${
-                      isActive
-                        ? 'bg-emerald-950/40 border-emerald-500/50 shadow-md shadow-emerald-950/20'
-                        : 'bg-zinc-900/60 border-zinc-850 hover:bg-zinc-850 hover:border-zinc-750'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className={`text-[11px] font-mono shrink-0 w-5 text-center ${isActive ? 'text-emerald-400 font-bold' : 'text-zinc-500'}`}>
-                        {index + 1}
-                      </span>
-
-                      {/* Video Thumbnail */}
-                      <div className="w-12 h-8 rounded-lg bg-black border border-zinc-800 overflow-hidden shrink-0 relative">
-                        <img
-                          src={`/api/media/${encodeURIComponent(video.id)}/thumbnail?w=480`}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                        {isActive && isPlaying && (
-                          <div className="absolute inset-0 bg-emerald-600/30 flex items-center justify-center">
-                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="min-w-0">
-                        <p className={`text-xs font-medium truncate ${isActive ? 'text-emerald-200 font-semibold' : 'text-zinc-200'}`}>
-                          {video.name}
-                        </p>
-                        <p className="text-[10px] text-zinc-500 font-mono">
-                          {video.resolutionLabel} • {video.sizeFormatted}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Item action buttons */}
-                    <div className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100">
-                      <button
-                        onClick={(e) => movePlaylistItem(index, 'up', e)}
-                        disabled={index === 0}
-                        title="Subir posição"
-                        className="p-1 rounded text-zinc-500 hover:text-white disabled:opacity-20"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        onClick={(e) => movePlaylistItem(index, 'down', e)}
-                        disabled={index === playlist.length - 1}
-                        title="Descer posição"
-                        className="p-1 rounded text-zinc-500 hover:text-white disabled:opacity-20"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        onClick={(e) => handleRemoveFromPlaylist(index, e)}
-                        title="Remover da fila"
-                        className="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+              <div className="flex-1 overflow-y-auto scrollbar-thin max-h-[460px] space-y-1.5 pr-1">
+                {playlist.length === 0 ? (
+                  <div className="py-14 text-center text-neutral-500 text-xs flex flex-col items-center gap-2">
+                    <Layers className="w-7 h-7 text-neutral-700" />
+                    <p>Fila vazia</p>
                   </div>
-                );
-              })
-            )}
-          </div>
+                ) : (
+                  playlist.map((video, index) => {
+                    const isActive = index === currentIndex;
+                    return (
+                      <div
+                        key={`${video.id}-${index}`}
+                        onClick={() => handleSelectVideo(index)}
+                        className={`cursor-pointer group flex items-center justify-between gap-2.5 p-2 rounded-lg border transition-colors ${
+                          isActive
+                            ? 'bg-neutral-900 border-white/40'
+                            : 'bg-black border-neutral-900 hover:border-neutral-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`text-[11px] font-mono shrink-0 w-4 text-center ${
+                              isActive ? 'text-white font-semibold' : 'text-neutral-600'
+                            }`}
+                          >
+                            {index + 1}
+                          </span>
 
-          {/* Quick Add from Collections */}
-          {groups.length > 0 && (
-            <div className="pt-3 border-t border-zinc-800">
-              <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mb-2">
-                Adicionar Grupo Rápido à Fila
-              </p>
-              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                {groups.slice(0, 8).map((g) => (
-                  <button
-                    key={g.id}
-                    onClick={() => {
-                      const updated = [...playlist, ...g.videos];
-                      onUpdatePlaylist(updated);
-                      showToast(`${g.videos.length} vídeos adicionados do grupo "${g.name}"!`);
-                    }}
-                    className="cursor-pointer text-[11px] px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-750 flex items-center gap-1 transition-colors"
-                  >
-                    <Plus className="w-3 h-3 text-emerald-400" />
-                    <span className="truncate max-w-[120px]">{g.name}</span>
-                    <span className="text-[9px] text-zinc-500 font-mono">({g.count})</span>
-                  </button>
-                ))}
+                          <div className="w-11 h-7 rounded bg-black border border-neutral-800 overflow-hidden shrink-0">
+                            <img
+                              src={`/api/media/${encodeURIComponent(video.id)}/thumbnail?w=480`}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+
+                          <div className="min-w-0">
+                            <p
+                              className={`text-xs truncate ${
+                                isActive ? 'text-white font-medium' : 'text-neutral-300'
+                              }`}
+                            >
+                              {video.name}
+                            </p>
+                            <p className="text-[10px] text-neutral-500 font-mono">
+                              {video.resolutionLabel} · {video.sizeFormatted}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover:opacity-100">
+                          <button
+                            type="button"
+                            onClick={(e) => movePlaylistItem(index, 'up', e)}
+                            disabled={index === 0}
+                            title="Subir"
+                            className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white disabled:opacity-20"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => movePlaylistItem(index, 'down', e)}
+                            disabled={index === playlist.length - 1}
+                            title="Descer"
+                            className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white disabled:opacity-20"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => handleRemoveFromPlaylist(index, e)}
+                            title="Remover"
+                            className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
-            </div>
-          )}
+
+              {groups.length > 0 && (
+                <div className="pt-3 border-t border-neutral-900">
+                  <p className="text-[10px] font-medium text-neutral-500 uppercase tracking-wider mb-2">
+                    Adicionar grupo
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto scrollbar-thin">
+                    {groups.slice(0, 8).map((g) => (
+                      <button
+                        type="button"
+                        key={g.id}
+                        onClick={() => {
+                          const updated = [...playlist, ...g.videos];
+                          onUpdatePlaylist(updated);
+                          showToast(`${g.videos.length} vídeos adicionados.`);
+                        }}
+                        className="cursor-pointer text-[11px] px-2 py-1 rounded-md bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-800 flex items-center gap-1 transition-colors"
+                      >
+                        <Plus className="w-3 h-3 text-neutral-400" />
+                        <span className="truncate max-w-[120px]">{g.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

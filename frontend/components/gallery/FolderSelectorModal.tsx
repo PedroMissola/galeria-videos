@@ -40,97 +40,85 @@ export const FolderSelectorModal: React.FC<FolderSelectorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div
-        className="relative z-10 w-full max-w-lg bg-zinc-950 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        className="relative z-10 w-full max-w-md bg-neutral-950 border border-neutral-800 rounded-xl shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
+        <div className="px-4 py-3.5 border-b border-neutral-900 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
-              <FolderTree className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">Selecionar Pasta Raiz</h3>
-              <p className="text-xs text-zinc-400">Escolha a pasta de vídeos a ser escaneada</p>
-            </div>
+            <FolderTree className="w-4 h-4 text-neutral-300" />
+            <h3 className="text-sm font-medium text-white">Selecionar Pasta Raiz</h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="cursor-pointer p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800"
+            className="cursor-pointer p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-5 space-y-4 max-h-[60vh] overflow-y-auto">
-          {/* Custom Search Form */}
+        <div className="p-4 space-y-4 max-h-[60vh] overflow-y-auto scrollbar-thin">
           <form onSubmit={handleSearchSubmit} className="flex gap-2">
             <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-neutral-500" />
               <input
                 type="text"
                 value={customInput}
                 onChange={(e) => setCustomInput(e.target.value)}
-                placeholder="Buscar por outro nome de pasta..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-blue-500/80"
+                placeholder="Nome da pasta..."
+                className="w-full pl-8 pr-3 py-2 rounded-lg bg-black border border-neutral-800 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-neutral-600"
               />
             </div>
             <button
               type="submit"
               disabled={isSearching || !customInput.trim()}
-              className="cursor-pointer px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
+              className="cursor-pointer px-3.5 py-2 rounded-lg bg-white hover:bg-neutral-200 disabled:opacity-40 text-black text-xs font-medium transition-colors"
             >
               {isSearching ? 'Buscando...' : 'Buscar'}
             </button>
           </form>
 
           {searchFeedback && (
-            <div className="flex items-center gap-2 p-3 rounded-xl bg-red-950/50 border border-red-800/80 text-red-300 text-xs">
-              <AlertCircle className="w-4 h-4 shrink-0" />
+            <div className="flex items-center gap-2 p-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-neutral-200 text-xs">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
               <span>{searchFeedback}</span>
             </div>
           )}
 
-          {/* List of detected folders */}
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Pastas Encontradas
-            </p>
-
             {detectedFolders.length === 0 ? (
-              <div className="p-6 text-center text-xs text-zinc-500 bg-zinc-900/40 rounded-xl border border-zinc-800/60">
-                Nenhuma pasta chamada &quot;FUNDOS&quot; encontrada automaticamente. Use a busca acima para pesquisar pelo nome exato no seu Drive.
+              <div className="p-6 text-center text-xs text-neutral-500 bg-black rounded-lg border border-neutral-900">
+                Nenhuma pasta encontrada. Use a busca acima.
               </div>
             ) : (
               detectedFolders.map((folder) => {
                 const isSelected = currentFolder?.id === folder.id;
                 return (
                   <button
+                    type="button"
                     key={folder.id}
                     onClick={() => {
                       onSelectFolder(folder);
                       onClose();
                     }}
-                    className={`cursor-pointer w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between ${
+                    className={`cursor-pointer w-full text-left px-3 py-2.5 rounded-lg border transition-colors flex items-center justify-between gap-2 ${
                       isSelected
-                        ? 'bg-blue-600/10 border-blue-500/40 text-blue-200'
-                        : 'bg-zinc-900/60 border-zinc-800 hover:border-zinc-700 text-zinc-200 hover:bg-zinc-900'
+                        ? 'bg-neutral-900 border-white/40 text-white'
+                        : 'bg-black border-neutral-900 hover:border-neutral-700 text-neutral-300 hover:bg-neutral-900/60'
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Folder className={`w-4 h-4 shrink-0 ${isSelected ? 'text-blue-400' : 'text-zinc-400'}`} />
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium truncate">{folder.name}</p>
-                        <p className="text-[10px] text-zinc-500 font-mono truncate">{folder.id}</p>
-                      </div>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Folder className={`w-4 h-4 shrink-0 ${isSelected ? 'text-white' : 'text-neutral-500'}`} />
+                      <span className="text-xs font-medium truncate">{folder.name}</span>
                     </div>
 
-                    {isSelected && <Check className="w-4 h-4 text-blue-400 shrink-0" />}
+                    {isSelected && <Check className="w-4 h-4 text-white shrink-0" />}
                   </button>
                 );
               })

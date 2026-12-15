@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Sliders } from 'lucide-react';
+import React from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface PaginationProps {
   currentPage: number;
@@ -18,9 +18,6 @@ export const Pagination: React.FC<PaginationProps> = ({
   onItemsPerPageChange,
   itemLabel = 'vídeos',
 }) => {
-  const [isEditingCustom, setIsEditingCustom] = useState(false);
-  const [customValue, setCustomValue] = useState(String(itemsPerPage));
-
   const totalPages = Math.max(1, Math.ceil(totalItems / itemsPerPage));
 
   if (totalItems === 0) return null;
@@ -28,7 +25,6 @@ export const Pagination: React.FC<PaginationProps> = ({
   const startItem = (currentPage - 1) * itemsPerPage + 1;
   const endItem = Math.min(currentPage * itemsPerPage, totalItems);
 
-  // Generate page numbers with ellipsis
   const getPageNumbers = () => {
     const pages: (number | string)[] = [];
     const maxVisible = 5;
@@ -55,117 +51,46 @@ export const Pagination: React.FC<PaginationProps> = ({
 
   const pages = getPageNumbers();
 
-  const handleCustomSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = parseInt(customValue, 10);
-    if (!isNaN(parsed) && parsed >= 4 && parsed <= 100) {
-      onItemsPerPageChange(parsed);
-      setIsEditingCustom(false);
-    }
-  };
-
   return (
-    <div className="flex flex-col md:flex-row items-center justify-between gap-4 py-6 border-t border-zinc-800/80 text-xs text-zinc-400">
-      {/* Summary Info & Items per Page selector (up to 100) */}
-      <div className="flex flex-wrap items-center gap-3">
-        <span>
-          Mostrando <strong className="text-zinc-200">{startItem}–{endItem}</strong> de{' '}
-          <strong className="text-zinc-200">{totalItems}</strong> {itemLabel}
+    <div className="flex flex-col sm:flex-row items-center justify-between gap-4 py-5 border-t border-neutral-900 text-xs text-neutral-400">
+      <div className="flex items-center gap-3">
+        <span className="font-mono text-[11px]">
+          <strong className="text-neutral-200">{startItem}–{endItem}</strong> de{' '}
+          <strong className="text-neutral-200">{totalItems}</strong> {itemLabel}
         </span>
 
-        <div className="flex items-center gap-2 pl-3 border-l border-zinc-800">
-          <span className="text-zinc-500 hidden sm:inline">Exibir na grade:</span>
-
-          {!isEditingCustom ? (
-            <div className="flex items-center gap-1.5">
-              <select
-                value={[12, 20, 36, 50, 75, 100].includes(itemsPerPage) ? itemsPerPage : 'custom'}
-                onChange={(e) => {
-                  if (e.target.value === 'custom') {
-                    setIsEditingCustom(true);
-                  } else {
-                    onItemsPerPageChange(Number(e.target.value));
-                  }
-                }}
-                className="cursor-pointer bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1 text-zinc-200 text-xs focus:outline-none focus:border-blue-500"
-              >
-                <option value={12}>12 itens</option>
-                <option value={20}>20 itens (padrão)</option>
-                <option value={36}>36 itens</option>
-                <option value={50}>50 itens</option>
-                <option value={75}>75 itens</option>
-                <option value={100}>100 itens</option>
-                {![12, 20, 36, 50, 75, 100].includes(itemsPerPage) && (
-                  <option value="custom">{itemsPerPage} itens (personalizado)</option>
-                )}
-              </select>
-
-              <button
-                onClick={() => setIsEditingCustom(true)}
-                title="Digitar número exato (até 100)"
-                className="cursor-pointer p-1 rounded-md text-zinc-500 hover:text-zinc-300 hover:bg-zinc-850"
-              >
-                <Sliders className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={handleCustomSubmit} className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min={4}
-                max={100}
-                value={customValue}
-                onChange={(e) => setCustomValue(e.target.value)}
-                className="w-16 px-2 py-0.5 rounded-lg bg-zinc-900 border border-blue-500 text-zinc-100 text-xs font-mono focus:outline-none"
-                autoFocus
-              />
-              <span className="text-[11px] text-zinc-500">/ pág (máx 100)</span>
-              <button
-                type="submit"
-                className="cursor-pointer px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-medium"
-              >
-                Salvar
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsEditingCustom(false)}
-                className="cursor-pointer text-zinc-500 hover:text-zinc-300 text-[11px] px-1"
-              >
-                Cancelar
-              </button>
-            </form>
+        <select
+          value={itemsPerPage}
+          onChange={(e) => onItemsPerPageChange(Number(e.target.value))}
+          className="cursor-pointer bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 text-neutral-200 text-xs focus:outline-none focus:border-neutral-600"
+        >
+          {[12, 20, 36, 50, 100].map((val) => (
+            <option key={val} value={val}>
+              {val} / pág
+            </option>
+          ))}
+          {![12, 20, 36, 50, 100].includes(itemsPerPage) && (
+            <option value={itemsPerPage}>{itemsPerPage} / pág</option>
           )}
-        </div>
+        </select>
       </div>
 
-      {/* Navigation Buttons */}
-      <div className="flex items-center gap-1.5">
-        {/* First page button */}
+      <div className="flex items-center gap-1">
         <button
-          onClick={() => onPageChange(1)}
-          disabled={currentPage === 1}
-          title="Primeira página"
-          className="cursor-pointer p-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-        >
-          <ChevronsLeft className="w-4 h-4" />
-        </button>
-
-        {/* Previous page button */}
-        <button
+          type="button"
           onClick={() => onPageChange(currentPage - 1)}
           disabled={currentPage === 1}
-          className="cursor-pointer inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 font-medium disabled:opacity-40 disabled:pointer-events-none transition-colors"
+          className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-800 bg-neutral-950 hover:bg-neutral-900 text-neutral-200 disabled:opacity-40 disabled:pointer-events-none transition-colors"
         >
-          <ChevronLeft className="w-4 h-4" />
+          <ChevronLeft className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Anterior</span>
         </button>
 
-        {/* Page numbers */}
         <div className="flex items-center gap-1">
           {pages.map((p, idx) => {
             if (p === '...') {
               return (
-                <span key={`ellipsis-${idx}`} className="px-2 text-zinc-600">
+                <span key={`ellipsis-${idx}`} className="px-1.5 text-neutral-600">
                   ...
                 </span>
               );
@@ -176,12 +101,13 @@ export const Pagination: React.FC<PaginationProps> = ({
 
             return (
               <button
+                type="button"
                 key={`page-${pageNum}`}
                 onClick={() => onPageChange(pageNum)}
-                className={`cursor-pointer min-w-[32px] h-8 px-2 rounded-lg text-xs font-mono font-medium transition-colors ${
+                className={`cursor-pointer min-w-[30px] h-7 px-2 rounded-lg text-xs font-mono transition-colors ${
                   isActive
-                    ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-600/30'
-                    : 'bg-zinc-900/80 hover:bg-zinc-850 border border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    ? 'bg-white text-black font-semibold'
+                    : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
                 }`}
               >
                 {pageNum}
@@ -190,24 +116,14 @@ export const Pagination: React.FC<PaginationProps> = ({
           })}
         </div>
 
-        {/* Next page button */}
         <button
+          type="button"
           onClick={() => onPageChange(currentPage + 1)}
           disabled={currentPage >= totalPages}
-          className="cursor-pointer inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 font-medium disabled:opacity-40 disabled:pointer-events-none transition-colors"
+          className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-800 bg-neutral-950 hover:bg-neutral-900 text-neutral-200 disabled:opacity-40 disabled:pointer-events-none transition-colors"
         >
           <span className="hidden sm:inline">Próximo</span>
-          <ChevronRight className="w-4 h-4" />
-        </button>
-
-        {/* Last page button */}
-        <button
-          onClick={() => onPageChange(totalPages)}
-          disabled={currentPage >= totalPages}
-          title="Última página"
-          className="cursor-pointer p-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-        >
-          <ChevronsRight className="w-4 h-4" />
+          <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Play, ExternalLink, Download, Clock, HardDrive, Folder, Check, Copy, Star, Radio } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Play, ExternalLink, Download, Check, Copy, Star, Radio } from 'lucide-react';
 import { DriveVideo } from '../../types';
 
 interface VideoCardProps {
@@ -11,6 +11,7 @@ interface VideoCardProps {
   accessToken?: string | null;
   isInNdiPlaylist?: boolean;
   onToggleNdiPlaylist?: (video: DriveVideo) => void;
+  thumbVersion?: number;
 }
 
 export const VideoCard: React.FC<VideoCardProps> = ({
@@ -19,17 +20,24 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   density,
   isFavorite,
   onToggleFavorite,
-  accessToken,
   isInNdiPlaylist = false,
   onToggleNdiPlaylist,
+  thumbVersion = 0,
 }) => {
   const [copied, setCopied] = useState(false);
   const [thumbError, setThumbError] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
 
+  useEffect(() => {
+    if (thumbVersion > 0) {
+      setThumbError(false);
+      setImageLoaded(false);
+    }
+  }, [thumbVersion]);
+
   const thumbWidth = density === 'large' ? 960 : 640;
   const optimizedThumb = !thumbError
-    ? `/api/media/${encodeURIComponent(video.id)}/thumbnail?w=${thumbWidth}`
+    ? `/api/media/${encodeURIComponent(video.id)}/thumbnail?w=${thumbWidth}${thumbVersion > 0 ? `&v=${thumbVersion}` : ''}`
     : null;
 
   const handleCopyLink = (e: React.MouseEvent) => {
@@ -59,42 +67,19 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     window.open(link, '_blank', 'noopener,noreferrer');
   };
 
-  // Badge styling based on Pipeline format / resolution
-  const getBadgeStyle = () => {
-    const fmt = (video.formatoResolucao || video.resolutionLabel || '').toUpperCase();
-    if (fmt.includes('TRIPLE_ULTRAWIDE') || fmt.includes('TRIPLE')) {
-      return 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/30';
-    }
-    if (fmt.includes('SUPER_ULTRAWIDE') || fmt.includes('SUPER')) {
-      return 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
-    }
-    if (fmt.includes('ULTRAWIDE') || video.isUltrawide) {
-      return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
-    }
-    if (fmt === '4K' || video.is4K) {
-      return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
-    }
-    if (fmt.startsWith('1080P') || video.is1080p) {
-      return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
-    }
-    return 'bg-zinc-800 text-zinc-300 border-zinc-700';
-  };
-
   return (
     <div
       onClick={() => onPlay(video)}
-      className="group cursor-pointer relative flex flex-col bg-zinc-900/60 hover:bg-zinc-900/90 rounded-2xl border border-zinc-800/80 hover:border-zinc-700 overflow-hidden transition-all duration-200 hover:shadow-xl hover:shadow-blue-500/5 hover:-translate-y-0.5"
+      className="group cursor-pointer relative flex flex-col bg-neutral-950 border border-neutral-900 hover:border-neutral-700 rounded-xl overflow-hidden transition-colors"
     >
-      {/* Thumbnail & Video Preview Aspect Container: 16:9 Widescreen padronizado */}
-      <div className="relative w-full overflow-hidden bg-zinc-950 flex items-center justify-center aspect-video">
-        {/* Skeleton Shimmer while thumbnail is downloading */}
+      {/* Thumbnail */}
+      <div className="relative w-full overflow-hidden bg-black flex items-center justify-center aspect-video">
         {!imageLoaded && !thumbError && (
-          <div className="absolute inset-0 bg-zinc-900 animate-pulse flex items-center justify-center">
-            <div className="w-6 h-6 border-2 border-zinc-800 border-t-zinc-600 rounded-full animate-spin" />
+          <div className="absolute inset-0 bg-neutral-950 animate-pulse flex items-center justify-center">
+            <div className="w-5 h-5 border-2 border-neutral-800 border-t-neutral-500 rounded-full animate-spin" />
           </div>
         )}
 
-        {/* Base Thumbnail */}
         {optimizedThumb ? (
           <img
             src={optimizedThumb}
@@ -106,148 +91,108 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             onLoad={() => setImageLoaded(true)}
             loading="lazy"
             decoding="async"
-            className={`w-full h-full object-cover transition-all duration-300 ${
-              !imageLoaded ? 'opacity-0' : 'opacity-100 group-hover:scale-105'
+            className={`w-full h-full object-cover transition-transform duration-300 ${
+              !imageLoaded ? 'opacity-0' : 'opacity-100 group-hover:scale-[1.03]'
             }`}
           />
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-900/90 text-zinc-600 gap-2">
-            <Play className="w-8 h-8 text-zinc-600" />
-            <span className="text-[11px] font-mono text-zinc-500">Vídeo</span>
+          <div className="w-full h-full flex items-center justify-center bg-neutral-950 text-neutral-700">
+            <Play className="w-7 h-7" />
           </div>
         )}
 
-        {/* Default hover play button overlay */}
-        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]">
-          <div className="w-12 h-12 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-lg shadow-black/50 transform group-hover:scale-110 transition-transform">
-            <Play className="w-5 h-5 fill-current ml-0.5" />
+        {/* Hover play overlay */}
+        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+          <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg">
+            <Play className="w-4 h-4 fill-current ml-0.5" />
           </div>
         </div>
 
-        {/* Top badges: Format / Resolution & Aspect Ratio */}
-        <div className="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5 z-10 pointer-events-none">
-          <span
-            className={`text-[10px] font-semibold tracking-wide uppercase px-2 py-0.5 rounded-md border backdrop-blur-md ${getBadgeStyle()}`}
-          >
+        {/* Format badge */}
+        <div className="absolute top-2 left-2 z-10 pointer-events-none">
+          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-black/75 text-neutral-200 border border-white/10">
             {video.formatoResolucao || video.resolutionLabel}
           </span>
-          {video.isUltrawide && (
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-purple-900/80 text-purple-200 border border-purple-500/40 backdrop-blur-md">
-              21:9
-            </span>
-          )}
         </div>
 
-        {/* Quick favorite button top right (always visible on touch / mobile) */}
-        <button
-          onClick={(e) => onToggleFavorite(video.id, e)}
-          title={isFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
-          className={`cursor-pointer absolute top-2.5 right-2.5 p-1.5 rounded-lg backdrop-blur-md z-10 transition-all ${
-            isFavorite
-              ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/30'
-              : 'bg-black/60 text-white/80 hover:text-white hover:bg-black/80 opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
-          }`}
-        >
-          <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
-        </button>
+        {/* Top right quick actions: OBS & Favorite */}
+        <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
+          {onToggleNdiPlaylist && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleNdiPlaylist(video);
+              }}
+              title={isInNdiPlaylist ? 'Remover da fila OBS' : 'Adicionar à fila OBS'}
+              className={`cursor-pointer p-1.5 rounded-md transition-all ${
+                isInNdiPlaylist
+                  ? 'bg-white text-black'
+                  : 'bg-black/70 text-neutral-300 hover:text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+            </button>
+          )}
 
-        {/* Duration badge bottom right */}
+          <button
+            type="button"
+            onClick={(e) => onToggleFavorite(video.id, e)}
+            title={isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
+            className={`cursor-pointer p-1.5 rounded-md transition-all ${
+              isFavorite
+                ? 'bg-white text-black'
+                : 'bg-black/70 text-neutral-300 hover:text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+          </button>
+        </div>
+
+        {/* Duration */}
         {video.durationSeconds > 0 && (
-          <div className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[11px] font-mono text-zinc-200 flex items-center gap-1 border border-white/10 pointer-events-none">
-            <Clock className="w-3 h-3 text-zinc-400" />
-            <span>{video.durationFormatted}</span>
+          <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-neutral-200 pointer-events-none">
+            {video.durationFormatted}
           </div>
         )}
       </div>
 
-      {/* Card Info Details */}
-      <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-        <div>
-          {/* Subfolder location & Pipeline Project Name */}
-          <div className="flex items-center justify-between gap-1.5 text-[11px] text-zinc-400 mb-1.5">
-            <div className="flex items-center gap-1.5 truncate">
-              <Folder className="w-3 h-3 text-blue-400 shrink-0" />
-              <span className="truncate hover:text-zinc-300" title={video.folderPath}>
-                {video.folderPath}
-              </span>
-            </div>
-            {video.nomePrincipal && (
-              <span className="shrink-0 px-1.5 py-0.2 rounded bg-zinc-800/90 text-[10px] text-blue-300 border border-zinc-700/60 font-medium">
-                {video.nomePrincipal}
-              </span>
-            )}
-          </div>
+      {/* Compact Info Footer */}
+      <div className="p-2.5 space-y-1.5">
+        <h3
+          className="text-xs font-medium text-neutral-200 group-hover:text-white transition-colors truncate"
+          title={video.name}
+        >
+          {video.name}
+        </h3>
 
-          {/* Title */}
-          <h3
-            className="text-xs md:text-sm font-medium text-zinc-100 group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug"
-            title={video.name}
-          >
-            {video.name}
-          </h3>
-        </div>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500">
+          <span className="truncate">
+            {video.folderName} · {video.sizeFormatted}
+          </span>
 
-        {/* Bottom meta stats & quick actions */}
-        <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-400">
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1">
-              <HardDrive className="w-3 h-3 text-zinc-500" />
-              {video.sizeFormatted}
-            </span>
-            {video.width > 0 && video.height > 0 && (
-              <span className="font-mono text-zinc-500 text-[10px]">
-                {video.width}×{video.height}
-              </span>
-            )}
-          </div>
-
-          {/* Action buttons */}
-          <div className="flex items-center gap-1">
-            {onToggleNdiPlaylist && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleNdiPlaylist(video);
-                }}
-                title={isInNdiPlaylist ? 'Remover da Fila do Estúdio OBS' : 'Adicionar à Fila do Estúdio OBS'}
-                className={`cursor-pointer p-1.5 rounded-md transition-colors ${
-                  isInNdiPlaylist
-                    ? 'text-emerald-400 bg-emerald-500/15 border border-emerald-500/30'
-                    : 'text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800'
-                }`}
-              >
-                <Radio className={`w-3.5 h-3.5 ${isInNdiPlaylist ? 'animate-pulse text-emerald-400' : ''}`} />
-              </button>
-            )}
+          <div className="flex items-center gap-0.5 shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
             <button
-              onClick={(e) => onToggleFavorite(video.id, e)}
-              title={isFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
-              className={`cursor-pointer p-1.5 rounded-md transition-colors ${
-                isFavorite
-                  ? 'text-amber-400 bg-amber-500/10'
-                  : 'text-zinc-400 hover:text-amber-400 hover:bg-zinc-800'
-              }`}
-            >
-              <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
-            </button>
-            <button
-              onClick={handleCopyLink}
-              title={copied ? 'Link copiado!' : 'Copiar link do Google Drive'}
-              className="cursor-pointer p-1.5 rounded-md hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            </button>
-            <button
+              type="button"
               onClick={handleDownload}
-              title="Baixar vídeo original (streaming)"
-              className="cursor-pointer p-1.5 rounded-md hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
+              title="Baixar"
+              className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              onClick={handleCopyLink}
+              title={copied ? 'Link copiado' : 'Copiar link'}
+              className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
               onClick={handleDriveView}
-              title="Abrir no Google Drive"
-              className="cursor-pointer p-1.5 rounded-md hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
+              title="Abrir no Drive"
+              className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
             </button>

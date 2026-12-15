@@ -206,20 +206,46 @@ export async function initAuthMigrations(): Promise<void> {
        VALUES (?, ?, ?, 1, ?, ?, ?)`,
     );
 
-    const nowMs = Date.now();
+    const nowIso = new Date().toISOString();
     for (const u of legacyUsers) {
       const existing = findByIdOrEmail.get(u.sub, u.email) as { id: string } | undefined;
       if (!existing) {
+        const createdIso = u.created_at ? new Date(u.created_at * 1000).toISOString() : nowIso;
+        const updatedIso = u.updated_at ? new Date(u.updated_at * 1000).toISOString() : nowIso;
         insertBaUser.run(
           u.sub,
           u.display_name || u.email.split('@')[0],
           u.email,
           u.photo_url ?? null,
-          u.created_at ? u.created_at * 1000 : nowMs,
-          u.updated_at ? u.updated_at * 1000 : nowMs,
+          createdIso,
+          updatedIso,
         );
         logger.info('Pre-linked legacy user to Better Auth', { sub: u.sub, email: u.email });
       }
+    }
+
+    // Normalize any integer createdAt/updatedAt in Better Auth "user" table to ISO strings
+    const intUsers = db
+      .prepare(
+        `SELECT id, createdAt, updatedAt FROM "user"
+         WHERE typeof(createdAt) = 'integer' OR typeof(updatedAt) = 'integer'`,
+      )
+      .all() as Array<{ id: string; createdAt: number | string; updatedAt: number | string }>;
+
+    if (intUsers.length > 0) {
+      const updBaUser = db.prepare('UPDATE "user" SET createdAt = ?, updatedAt = ? WHERE id = ?');
+      for (const row of intUsers) {
+        const cIso =
+          typeof row.createdAt === 'number'
+            ? new Date(row.createdAt > 1e12 ? row.createdAt : row.createdAt * 1000).toISOString()
+            : row.createdAt;
+        const uIso =
+          typeof row.updatedAt === 'number'
+            ? new Date(row.updatedAt > 1e12 ? row.updatedAt : row.updatedAt * 1000).toISOString()
+            : row.updatedAt;
+        updBaUser.run(cIso, uIso, row.id);
+      }
+      logger.info('Normalized Better Auth user timestamps to ISO strings', { count: intUsers.length });
     }
   } catch (err) {
     logger.warn('Legacy user pre-link check failed', { error: (err as Error).message });

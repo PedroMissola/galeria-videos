@@ -1,9 +1,12 @@
 import 'dotenv/config';
-import { db, migrate } from './database/db.js';
+import { closeDatabases, migrate } from './database/db.js';
+import { ioCoordinator } from './database/ioCoordinator.js';
 import { initAuthMigrations } from './auth/auth.js';
 import { logger } from './utils/logger.js';
 import { startPipelineScheduler, stopPipelineScheduler } from './services/pipelineScheduler.js';
 import { recoverInterruptedScanJobs } from './services/driveIndexer.js';
+import { jobOrchestrator } from './runtime/jobOrchestrator.js';
+import { eventBus } from './runtime/eventBus.js';
 import app from './app.js';
 
 // Apply additive SQLite schema migrations
@@ -22,6 +25,7 @@ async function bootstrap() {
       nodeEnv: process.env.NODE_ENV || 'development',
     });
 
+    jobOrchestrator.start();
     startPipelineScheduler();
     recoverInterruptedScanJobs();
   });
@@ -37,6 +41,8 @@ async function bootstrap() {
     logger.info(`Sinal ${signal} recebido, iniciando encerramento gracioso...`, { signal });
 
     stopPipelineScheduler();
+    jobOrchestrator.stop();
+    eventBus.stop();
 
     const forceTimeout = setTimeout(() => {
       logger.error('Encerramento gracioso excedeu tempo limite de 10s, forçando saída');
@@ -45,15 +51,16 @@ async function bootstrap() {
     forceTimeout.unref();
 
     server.close(() => {
-      logger.info('Servidor HTTP encerrado, fechando banco SQLite...');
-      try {
-        db.close();
-        logger.info('Banco SQLite fechado com sucesso');
-      } catch (err) {
-        logger.error('Erro ao fechar banco SQLite', { error: (err as Error).message });
-      }
-      clearTimeout(forceTimeout);
-      process.exit(0);
+      logger.info('Servidor HTTP encerrado, drenando fila de escrita e fechando banco SQLite...');
+      ioCoordinator
+        .drain(4000)
+        .catch(() => {})
+        .finally(() => {
+          closeDatabases();
+          logger.info('Banco SQLite fechado com sucesso');
+          clearTimeout(forceTimeout);
+          process.exit(0);
+        });
     });
   }
 

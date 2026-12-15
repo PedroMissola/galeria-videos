@@ -4,12 +4,13 @@ import { DATA_DIR, DB_PATH } from '../config/paths.js';
 import { logger } from '../utils/logger.js';
 import { classifyVideoSpecs } from '../services/taxonomy.js';
 import { classifyVideoMetadata } from '../services/videoClassifier.js';
+import { applyEnterpriseSchema } from './enterpriseSchema.js';
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-export const db = new Database(DB_PATH, { timeout: 5000 });
+export const db = new Database(DB_PATH, { timeout: 8000 });
 
 // Configure SQLite to handle transaction locks
 if (typeof (db as any).configure !== 'function') {
@@ -19,12 +20,68 @@ if (typeof (db as any).configure !== 'function') {
     }
   };
 }
-(db as any).configure('busy_timeout', 5000);
+(db as any).configure('busy_timeout', 8000);
 
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('synchronous = NORMAL');
-db.pragma('busy_timeout = 5000');
+db.pragma('busy_timeout = 8000');
+db.pragma('temp_store = MEMORY');
+db.pragma('cache_size = -16384');
+db.pragma('mmap_size = 67108864');
+db.pragma('wal_autocheckpoint = 1000');
+db.pragma('journal_size_limit = 16777216');
+
+let readDbInstance: Database.Database | null = null;
+let migrationCompleted = false;
+
+/**
+ * Lazy read-only SQLite connection for concurrent WAL reads (OUT lane).
+ * Falls back to primary db if DB_PATH does not exist yet or during bootstrap.
+ */
+export function getReadDb(): Database.Database {
+  if (!migrationCompleted) return db;
+  if (readDbInstance) return readDbInstance;
+
+  try {
+    if (!fs.existsSync(DB_PATH)) return db;
+    const reader = new Database(DB_PATH, {
+      readonly: true,
+      fileMustExist: true,
+      timeout: 8000,
+    });
+    reader.pragma('query_only = ON');
+    reader.pragma('busy_timeout = 8000');
+    reader.pragma('temp_store = MEMORY');
+    reader.pragma('cache_size = -8192');
+    reader.pragma('mmap_size = 67108864');
+    readDbInstance = reader;
+    return readDbInstance;
+  } catch (err) {
+    logger.warn('Failed to initialize read-only SQLite connection, falling back to primary db', {
+      err: (err as Error).message,
+    });
+    return db;
+  }
+}
+
+export function closeDatabases(): void {
+  if (readDbInstance) {
+    try {
+      readDbInstance.close();
+    } catch (err) {
+      logger.warn('Error closing readDb', { err: (err as Error).message });
+    }
+    readDbInstance = null;
+  }
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.pragma('optimize');
+    db.close();
+  } catch (err) {
+    logger.warn('Error closing primary db', { err: (err as Error).message });
+  }
+}
 
 export function migrate() {
   db.exec(`
@@ -383,7 +440,8 @@ export function migrate() {
         );
       END;
 
-      CREATE TRIGGER IF NOT EXISTS videos_au AFTER UPDATE ON videos BEGIN
+      DROP TRIGGER IF EXISTS videos_au;
+      CREATE TRIGGER videos_au AFTER UPDATE OF name, nome_principal, tags_extraidas, categoria_agrupamento, folder_name, folder_path, format_key, resolution_label ON videos BEGIN
         INSERT INTO videos_fts(
           videos_fts, rowid, name, nome_principal, tags_extraidas, categoria_agrupamento,
           folder_name, folder_path, format_key, resolution_label
@@ -404,10 +462,10 @@ export function migrate() {
     `);
 
     const vidCount = (db.prepare('SELECT COUNT(*) AS c FROM videos').get() as { c: number }).c;
-    const ftsCount = (db.prepare('SELECT COUNT(*) AS c FROM videos_fts').get() as { c: number }).c;
-    if (vidCount !== ftsCount) {
+    const ftsDocCount = (db.prepare('SELECT COUNT(*) AS c FROM videos_fts_docsize').get() as { c: number }).c;
+    if (vidCount !== ftsDocCount) {
       db.exec("INSERT INTO videos_fts(videos_fts) VALUES('rebuild');");
-      logger.info('Rebuilt videos_fts index', { vidCount });
+      logger.info('Rebuilt videos_fts index', { vidCount, previousFtsDocCount: ftsDocCount });
     }
   } catch (err) {
     logger.error('Failed to initialize FTS5 index:', { err: String(err) });
@@ -424,7 +482,99 @@ export function migrate() {
     logger.warn('Failed to clear legacy live_channels tokens:', { err: String(err) });
   }
 
+  // Autonomous worker orchestrator tables, catalog versioning, and query plan optimizations
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS background_jobs (
+        id            TEXT PRIMARY KEY,
+        user_id       TEXT,
+        type          TEXT NOT NULL,
+        pool          TEXT NOT NULL,
+        priority      INTEGER NOT NULL DEFAULT 50,
+        status        TEXT NOT NULL,
+        payload_json  TEXT,
+        result_json   TEXT,
+        progress_json TEXT,
+        attempts      INTEGER NOT NULL DEFAULT 0,
+        max_attempts  INTEGER NOT NULL DEFAULT 3,
+        run_after     INTEGER NOT NULL DEFAULT (unixepoch()),
+        started_at    INTEGER,
+        finished_at   INTEGER,
+        error_message TEXT,
+        created_at    INTEGER NOT NULL DEFAULT (unixepoch()),
+        updated_at    INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_bg_jobs_queue ON background_jobs(status, pool, priority DESC, run_after ASC);
+      CREATE INDEX IF NOT EXISTS idx_bg_jobs_user ON background_jobs(user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS catalog_meta (
+        user_id              TEXT PRIMARY KEY,
+        catalog_version      INTEGER NOT NULL DEFAULT 1,
+        dirty_classify_count INTEGER NOT NULL DEFAULT 0,
+        classifier_version   INTEGER NOT NULL DEFAULT 1,
+        last_auto_sync_at    INTEGER,
+        last_maintenance_at  INTEGER,
+        updated_at           INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+
+      UPDATE videos
+      SET created_time = modified_time
+      WHERE (created_time IS NULL OR created_time = '') AND modified_time IS NOT NULL;
+
+      DROP INDEX IF EXISTS idx_videos_user;
+      CREATE INDEX IF NOT EXISTS idx_videos_user_format_created ON videos(user_id, format_key, created_time DESC);
+      CREATE INDEX IF NOT EXISTS idx_videos_user_folder_created ON videos(user_id, folder_id, created_time DESC);
+    `);
+
+    const autoVacuum = db.pragma('auto_vacuum', { simple: true });
+    if (autoVacuum === 0) {
+      db.pragma('auto_vacuum = INCREMENTAL');
+      db.exec('VACUUM;');
+      logger.info('Converted SQLite database to auto_vacuum = INCREMENTAL');
+    }
+
+    applyEnterpriseSchema(db);
+    db.pragma('optimize');
+    migrationCompleted = true;
+  } catch (err) {
+    logger.warn('Failed to apply orchestrator/index optimizations:', { err: String(err) });
+  }
+
   logger.info('Database migrations applied successfully');
+}
+
+export function getCatalogVersion(userId: string): number {
+  const row = db
+    .prepare('SELECT catalog_version FROM catalog_meta WHERE user_id = ? LIMIT 1')
+    .get(userId) as { catalog_version: number } | undefined;
+  return row?.catalog_version ?? 1;
+}
+
+export function bumpCatalogVersion(
+  userId: string,
+  opts: { markDirtyCount?: number; resetDirty?: boolean; classifierVersion?: number } = {},
+): number {
+  const dirtyAdd = Math.max(0, opts.markDirtyCount ?? 0);
+  const resetDirty = Boolean(opts.resetDirty);
+
+  db.prepare(
+    `INSERT INTO catalog_meta (user_id, catalog_version, dirty_classify_count, classifier_version, updated_at)
+     VALUES (?, 2, ?, ?, unixepoch())
+     ON CONFLICT(user_id) DO UPDATE SET
+       catalog_version      = catalog_meta.catalog_version + 1,
+       dirty_classify_count = CASE WHEN ? THEN 0 ELSE catalog_meta.dirty_classify_count + ? END,
+       classifier_version   = COALESCE(?, catalog_meta.classifier_version),
+       updated_at           = unixepoch()`,
+  ).run(
+    userId,
+    resetDirty ? 0 : dirtyAdd,
+    opts.classifierVersion ?? 1,
+    resetDirty ? 1 : 0,
+    dirtyAdd,
+    opts.classifierVersion ?? null,
+  );
+
+  return getCatalogVersion(userId);
 }
 
 export const now = () => Math.floor(Date.now() / 1000);

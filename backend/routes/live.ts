@@ -4,6 +4,7 @@ import { db } from '../database/db.js';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
 import { ipPublicRateLimit } from '../middlewares/rateLimit.js';
 import { streamVideoFromDrive } from '../services/mediaService.js';
+import { eventBus } from '../runtime/eventBus.js';
 import { logger } from '../utils/logger.js';
 
 const router = Router();
@@ -161,9 +162,65 @@ router.post('/:channel/state', ...authedMiddleware, (req: AuthedRequest, res) =>
   );
 
   res.json({ ok: true });
+
+  // Push instant update to connected OBS Browser Source SSE clients
+  const keyVersionRow = db
+    .prepare('SELECT key_version FROM live_channels WHERE channel = ? LIMIT 1')
+    .get(channel) as { key_version?: number } | undefined;
+  const kv = Number(keyVersionRow?.key_version ?? 1);
+  const keyQuery = kv > 0 ? `?k=${encodeURIComponent(deriveChannelKey(channel, kv))}` : '';
+  const videoMeta = videoId
+    ? (db
+        .prepare('SELECT name, mime_type FROM videos WHERE user_id = ? AND id = ? LIMIT 1')
+        .get(userId, videoId) as { name?: string; mime_type?: string } | undefined)
+    : undefined;
+
+  eventBus.emitToLiveChannel(channel, 'live:state', {
+    channel,
+    videoId: videoId ?? null,
+    name: videoMeta?.name ?? null,
+    mimeType: videoMeta?.mime_type ?? null,
+    currentTime,
+    isPlaying: Boolean(isPlaying),
+    isMuted: Boolean(isMuted),
+    volume,
+    isLooping: Boolean(isLooping),
+    videoConfig: videoConfig ?? null,
+    tokenValid: true,
+    mediaUrl: videoId ? `/api/live/${encodeURIComponent(channel)}/media${keyQuery}` : null,
+  });
 });
 
 /* ----------------- ROTAS PÚBLICAS (OBS Browser Source) ----------------- */
+
+// GET /api/live/:channel/events — SSE stream for instant OBS state updates
+router.get('/:channel/events', ipPublicRateLimit, (req, res) => {
+  const { channel } = req.params;
+  const providedKey = String(req.query.k || '');
+
+  const row = db
+    .prepare('SELECT key_version, is_revoked, expires_at FROM live_channels WHERE channel = ?')
+    .get(channel) as { key_version?: number; is_revoked?: number; expires_at?: number | null } | undefined;
+
+  if (!row) {
+    return res.status(404).json({ error: 'Canal de transmissão não encontrado' });
+  }
+  if (row.is_revoked || (row.expires_at && row.expires_at <= Math.floor(Date.now() / 1000))) {
+    return res.status(403).json({ error: 'Canal revogado ou expirado' });
+  }
+  if (!verifyChannelKey(channel, Number(row.key_version ?? 1), providedKey)) {
+    return res.status(403).json({ error: 'Chave de acesso do canal inválida' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  eventBus.subscribeLiveChannel(channel, req, res);
+  res.write(`event: connected\ndata: ${JSON.stringify({ channel })}\n\n`);
+});
 
 // GET /api/live/:channel — returns current playback state for authorized OBS channel
 router.get('/:channel', ipPublicRateLimit, (req, res) => {

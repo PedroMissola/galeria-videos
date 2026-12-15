@@ -32,7 +32,6 @@ function formatTime(seconds: number): string {
 }
 
 export function LiveView() {
-  // Extract channel and revocable key (?k=...) from URL
   const pathParts = window.location.pathname.split('/').filter(Boolean);
   const channel = pathParts[1] || '';
   const channelKey = new URLSearchParams(window.location.search).get('k') || '';
@@ -48,7 +47,6 @@ export function LiveView() {
 
   const activeConfig: StudioVideoConfig = state?.videoConfig ?? DEFAULT_STUDIO_CONFIG;
 
-  // Keyboard shortcut to toggle diagnostic HUD (press H or ?)
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === 'h' || e.key === '?') {
@@ -59,14 +57,15 @@ export function LiveView() {
     return () => window.removeEventListener('keydown', handleKey);
   }, []);
 
-  // Poll live state from backend every 1000ms
   useEffect(() => {
     if (!channel) return;
     let cancelled = false;
+    let sseConnected = false;
 
-    const poll = async () => {
+    const keyQuery = channelKey ? `?k=${encodeURIComponent(channelKey)}` : '';
+
+    const fetchState = async () => {
       try {
-        const keyQuery = channelKey ? `?k=${encodeURIComponent(channelKey)}` : '';
         const res = await fetch(`/api/live/${encodeURIComponent(channel)}${keyQuery}`);
         if (!res.ok) return;
         const data: LiveState = await res.json();
@@ -74,25 +73,51 @@ export function LiveView() {
           setState(data);
           setLastPing(Date.now());
         }
-      } catch (err) {
-        // Network drop or offline: ignore and retry next second
+      } catch {
+        // Retry next interval
       }
     };
 
-    poll();
-    const interval = setInterval(poll, 1000);
+    fetchState();
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      es = new EventSource(`/api/live/${encodeURIComponent(channel)}/events${keyQuery}`);
+      es.addEventListener('connected', () => {
+        sseConnected = true;
+      });
+      es.addEventListener('live:state', (e: MessageEvent) => {
+        try {
+          const data: LiveState = JSON.parse(e.data);
+          if (!cancelled) {
+            setState(data);
+            setLastPing(Date.now());
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        sseConnected = false;
+      };
+    }
+
+    // Lightweight fallback poll only if SSE drops
+    const interval = setInterval(() => {
+      if (!sseConnected) {
+        fetchState();
+      }
+    }, 5000);
+
     return () => {
       cancelled = true;
       clearInterval(interval);
+      es?.close();
     };
   }, [channel, channelKey]);
 
-  // Synchronize playback state, styles, and configs with video element
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !state) return;
 
-    // Audio & playback rate configs
     const targetMuted = activeConfig.isMuted ?? state.isMuted;
     const targetVolume = activeConfig.volume !== undefined ? activeConfig.volume : state.volume;
     v.muted = targetMuted;
@@ -106,7 +131,6 @@ export function LiveView() {
       v.preservesPitch = activeConfig.preservePitch;
     }
 
-    // Check if video file has changed
     if (state.videoId && state.videoId !== lastVideoIdRef.current && state.mediaUrl) {
       lastVideoIdRef.current = state.videoId;
       v.src = `${state.mediaUrl}?v=${state.videoId}`;
@@ -119,7 +143,6 @@ export function LiveView() {
       return;
     }
 
-    // Play/Pause control
     if (state.isPlaying && v.paused) {
       v.play()
         .then(() => setAudioBlocked(false))
@@ -132,7 +155,6 @@ export function LiveView() {
       v.pause();
     }
 
-    // Drift correction: sync time if difference is greater than 3.5 seconds
     if (state.currentTime > 0 && Math.abs(v.currentTime - state.currentTime) > 3.5) {
       v.currentTime = state.currentTime;
     }
@@ -159,9 +181,8 @@ export function LiveView() {
 
   if (!channel) {
     return (
-      <div className="w-screen h-screen bg-black flex flex-col items-center justify-center text-zinc-600 font-mono text-xs gap-2 select-none">
-        <p>ERRO: CANAL NÃO ESPECIFICADO NA URL</p>
-        <p className="text-zinc-700">Use o formato: /live/seu-codigo-do-canal</p>
+      <div className="w-screen h-screen bg-black flex flex-col items-center justify-center text-neutral-500 font-mono text-xs gap-2 select-none">
+        <p>CANAL NÃO ESPECIFICADO</p>
       </div>
     );
   }
@@ -169,12 +190,11 @@ export function LiveView() {
   if (!state?.mediaUrl || !state.videoId) {
     return (
       <div
-        className="w-screen h-screen flex flex-col items-center justify-center text-zinc-700 font-mono text-xs gap-3 select-none"
+        className="w-screen h-screen flex flex-col items-center justify-center text-neutral-500 font-mono text-xs gap-3 select-none"
         style={{ backgroundColor: activeConfig.backgroundColor || '#000000' }}
       >
-        <div className="w-2.5 h-2.5 rounded-full bg-emerald-500/40 animate-ping" />
-        <p className="tracking-widest text-zinc-500">AGUARDANDO TRANSMISSÃO NO ESTÚDIO...</p>
-        <p className="text-[10px] text-zinc-800">Canal: {channel}</p>
+        <div className="w-2 h-2 rounded-full bg-white/40 animate-ping" />
+        <p className="tracking-widest text-neutral-400">AGUARDANDO TRANSMISSÃO...</p>
       </div>
     );
   }
@@ -195,110 +215,95 @@ export function LiveView() {
           backgroundColor: activeConfig.backgroundColor || '#000000',
         }}
       >
-      <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        preload="auto"
-        className="w-full h-full"
-        style={videoStyle}
-        onTimeUpdate={(e) => {
-          const target = e.currentTarget;
-          setCurrentVideoTime(target.currentTime);
-          if (target.duration && !isNaN(target.duration)) {
-            setVideoDuration(target.duration);
-          }
-        }}
-        onEnded={() => {
-          if (activeConfig.loopMode === 'none' && videoRef.current) {
-            videoRef.current.pause();
-          }
-        }}
-      />
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          preload="auto"
+          className="w-full h-full"
+          style={videoStyle}
+          onTimeUpdate={(e) => {
+            const target = e.currentTarget;
+            setCurrentVideoTime(target.currentTime);
+            if (target.duration && !isNaN(target.duration)) {
+              setVideoDuration(target.duration);
+            }
+          }}
+          onEnded={() => {
+            if (activeConfig.loopMode === 'none' && videoRef.current) {
+              videoRef.current.pause();
+            }
+          }}
+        />
 
-      {/* ═══════ OVERLAYS & GUIAS ═══════ */}
-
-      {/* Safe Area Guides */}
-      {activeConfig.showSafeArea && (
-        <div className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center">
-          {/* Action Safe (93%) */}
-          <div className="w-[93%] h-[93%] border border-cyan-400/40 absolute flex items-center justify-center">
-            <span className="absolute top-1 left-2 text-[9px] font-mono text-cyan-400/60 uppercase">
-              Action Safe (93%)
-            </span>
+        {/* Safe Area Guides */}
+        {activeConfig.showSafeArea && (
+          <div className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center">
+            <div className="w-[93%] h-[93%] border border-white/40 border-dashed absolute" />
+            <div className="w-[90%] h-[90%] border border-white/50 border-dashed absolute flex items-center justify-center">
+              <div className="w-4 h-0.5 bg-white/60 absolute" />
+              <div className="h-4 w-0.5 bg-white/60 absolute" />
+            </div>
           </div>
-          {/* Title Safe (90%) */}
-          <div className="w-[90%] h-[90%] border border-yellow-400/50 border-dashed absolute flex items-center justify-center">
-            <span className="absolute top-1 left-2 text-[9px] font-mono text-yellow-400/70 uppercase">
-              Title Safe (90%)
-            </span>
-            {/* Center Crosshair */}
-            <div className="w-4 h-0.5 bg-yellow-400/60 absolute" />
-            <div className="h-4 w-0.5 bg-yellow-400/60 absolute" />
+        )}
+
+        {/* Rule of Thirds Grid */}
+        {activeConfig.showGrid && (
+          <div className="absolute inset-0 pointer-events-none z-30 grid grid-cols-3 grid-rows-3">
+            <div className="border-r border-b border-white/20" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-b border-white/20" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-b border-white/20" />
+            <div className="border-r border-white/20" />
+            <div className="border-r border-white/20" />
+            <div />
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Rule of Thirds Grid */}
-      {activeConfig.showGrid && (
-        <div className="absolute inset-0 pointer-events-none z-30 grid grid-cols-3 grid-rows-3">
-          <div className="border-r border-b border-white/20" />
-          <div className="border-r border-b border-white/20" />
-          <div className="border-b border-white/20" />
-          <div className="border-r border-b border-white/20" />
-          <div className="border-r border-b border-white/20" />
-          <div className="border-b border-white/20" />
-          <div className="border-r border-white/20" />
-          <div className="border-r border-white/20" />
-          <div />
-        </div>
-      )}
+        {/* Timecode Overlay */}
+        {activeConfig.showTimecode && (
+          <div className="absolute bottom-6 right-6 z-40 pointer-events-none bg-black/80 px-3 py-1.5 rounded-lg border border-white/20 text-xs font-mono text-white">
+            {formatTime(currentVideoTime)} / {formatTime(videoDuration)}
+          </div>
+        )}
 
-      {/* Timecode Overlay */}
-      {activeConfig.showTimecode && (
-        <div className="absolute bottom-6 right-6 z-40 pointer-events-none bg-black/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-white/20 text-xs font-mono text-white shadow-lg">
-          {formatTime(currentVideoTime)} / {formatTime(videoDuration)}
-        </div>
-      )}
-
-      {/* Title Tag Overlay */}
-      {activeConfig.showTitle && state.name && (
-        <div className="absolute top-6 left-6 z-40 pointer-events-none bg-black/75 backdrop-blur-md px-3 py-1.5 rounded-lg border border-white/15 text-xs font-medium text-white shadow-lg max-w-md truncate">
-          🎬 {state.name}
-        </div>
-      )}
+        {/* Title Tag Overlay */}
+        {activeConfig.showTitle && state.name && (
+          <div className="absolute top-6 left-6 z-40 pointer-events-none bg-black/80 px-3 py-1.5 rounded-lg border border-white/15 text-xs font-medium text-white max-w-md truncate">
+            {state.name}
+          </div>
+        )}
       </div>
 
-      {/* Browser audio autoplay unlock banner */}
+      {/* Audio autoplay unlock */}
       {audioBlocked && (
         <button
+          type="button"
           onClick={handleUnmute}
-          className="cursor-pointer absolute top-4 right-4 z-50 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-medium backdrop-blur-sm transition-all"
+          className="cursor-pointer absolute top-4 right-4 z-50 px-3 py-1.5 rounded-lg bg-black/80 hover:bg-neutral-900 border border-white/30 text-white text-xs font-medium backdrop-blur-sm transition-colors"
         >
-          🔊 Clique para ativar áudio
+          Ativar áudio
         </button>
       )}
 
       {/* Diagnostic HUD (Press H to toggle) */}
       {showHud && (
-        <div className="absolute top-4 left-4 z-50 bg-black/85 border border-zinc-800 rounded-xl p-3.5 text-[11px] font-mono text-zinc-400 backdrop-blur-md max-w-sm pointer-events-none shadow-2xl">
+        <div className="absolute top-4 left-4 z-50 bg-black/85 border border-neutral-800 rounded-xl p-3.5 text-[11px] font-mono text-neutral-400 backdrop-blur-md max-w-sm pointer-events-none">
           <div className="flex items-center gap-2 mb-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="font-semibold text-zinc-100">OBS BROWSER SOURCE FEED</span>
+            <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+            <span className="font-semibold text-white">OBS BROWSER SOURCE</span>
           </div>
-          <div className="space-y-1 text-zinc-400">
-            <p>Canal: <span className="text-zinc-200">{channel}</span></p>
-            <p>Vídeo: <span className="text-zinc-200 truncate">{state.name || state.videoId}</span></p>
-            <p>Preset: <span className="text-blue-300">{activeConfig.presetName || 'Custom'}</span></p>
-            <p>Resolução: <span className="text-zinc-200">{activeConfig.outputWidth}×{activeConfig.outputHeight}</span></p>
-            <p>Status: <span className="text-emerald-400">{state.isPlaying ? 'REPRODUZINDO' : 'PAUSADO'}</span></p>
+          <div className="space-y-1 text-neutral-400">
+            <p>Canal: <span className="text-neutral-200">{channel}</span></p>
+            <p>Vídeo: <span className="text-neutral-200 truncate">{state.name || state.videoId}</span></p>
+            <p>Resolução: <span className="text-neutral-200">{activeConfig.outputWidth}×{activeConfig.outputHeight}</span></p>
+            <p>Status: <span className="text-white">{state.isPlaying ? 'REPRODUZINDO' : 'PAUSADO'}</span></p>
             <p>Tempo: {formatTime(videoRef.current?.currentTime || 0)} / {formatTime(state.currentTime)}</p>
             <p>Velocidade: {activeConfig.playbackRate}×</p>
             <p>Ping: {Date.now() - lastPing}ms</p>
           </div>
-          <p className="text-[9px] text-zinc-600 mt-2 border-t border-zinc-800 pt-1">
-            Pressione [H] para ocultar o diagnóstico
-          </p>
         </div>
       )}
     </div>

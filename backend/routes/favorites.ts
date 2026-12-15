@@ -1,6 +1,7 @@
 import { Router } from 'express';
-import { db } from '../database/db.js';
+import { bumpCatalogVersion, db } from '../database/db.js';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
+import { eventBus } from '../runtime/eventBus.js';
 
 const router = Router();
 router.use(...authedMiddleware);
@@ -23,6 +24,8 @@ router.put('/', (req: AuthedRequest, res) => {
       ins.run(sub, id);
     }
   })();
+  const version = bumpCatalogVersion(sub);
+  eventBus.emitToUser(sub, 'catalog:delta', { version, source: 'favorites' });
   res.json({ ok: true });
 });
 
@@ -40,6 +43,8 @@ router.post('/import', (req: AuthedRequest, res) => {
     }
   })();
 
+  const version = bumpCatalogVersion(sub);
+  eventBus.emitToUser(sub, 'catalog:delta', { version, source: 'favorites' });
   res.json({ ok: true, imported: added, total: ids.length });
 });
 

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type ScanJobInfo, type ScanStatusResponse } from '../services/api';
 
-export function useScanJob(userId: string | null, onCompleted?: () => void) {
+export function useScanJob(
+  userId: string | null,
+  onCompleted?: () => void,
+  isSseConnected = false,
+) {
   const [status, setStatus] = useState<ScanStatusResponse>({
     activeJob: null,
     latestJob: null,
@@ -10,13 +14,36 @@ export function useScanJob(userId: string | null, onCompleted?: () => void) {
   const [scanError, setScanError] = useState<string | null>(null);
   const prevActiveIdRef = useRef<string | null>(null);
 
+  const applyJobSnapshot = useCallback(
+    (job: ScanJobInfo | null | undefined) => {
+      if (!job) return;
+      const isActive = job.status === 'queued' || job.status === 'running';
+      setStatus((prev) => ({
+        ...prev,
+        activeJob: isActive ? job : null,
+        latestJob: job,
+      }));
+
+      const wasActiveId = prevActiveIdRef.current;
+      const nowActiveId = isActive ? job.id : null;
+      if (wasActiveId && !nowActiveId) {
+        if (job.status === 'failed') {
+          setScanError(job.error_message || 'Falha na varredura do Google Drive');
+        } else if (job.status === 'completed') {
+          onCompleted?.();
+        }
+      }
+      prevActiveIdRef.current = nowActiveId;
+    },
+    [onCompleted],
+  );
+
   const fetchStatus = useCallback(async () => {
     if (!userId) return null;
     try {
       const res = await api.getScanStatus();
       setStatus(res);
 
-      // Detect completion transition
       const wasActiveId = prevActiveIdRef.current;
       const nowActiveId = res.activeJob?.id ?? null;
       if (wasActiveId && !nowActiveId) {
@@ -33,19 +60,27 @@ export function useScanJob(userId: string | null, onCompleted?: () => void) {
     }
   }, [userId, onCompleted]);
 
-  // Initial check on login
   useEffect(() => {
     fetchStatus();
   }, [fetchStatus]);
 
-  // Poll every 1500ms only while a job is active
+  // Fallback polling only when SSE is disconnected while a job is active
   useEffect(() => {
-    if (!status.activeJob) return;
+    if (!status.activeJob || isSseConnected) return;
     const interval = setInterval(() => {
       fetchStatus();
-    }, 1500);
+    }, 3000);
     return () => clearInterval(interval);
-  }, [status.activeJob?.id, fetchStatus]);
+  }, [status.activeJob?.id, isSseConnected, fetchStatus]);
+
+  const handleRealtimeProgress = useCallback(
+    (payload: { scanJob?: ScanJobInfo }) => {
+      if (payload?.scanJob) {
+        applyJobSnapshot(payload.scanJob);
+      }
+    },
+    [applyJobSnapshot],
+  );
 
   const start = useCallback(
     async (rootFolderId: string, rootFolderName = 'FUNDOS', forceFull = false): Promise<ScanJobInfo | null> => {
@@ -87,5 +122,6 @@ export function useScanJob(userId: string | null, onCompleted?: () => void) {
     start,
     cancel,
     refreshStatus: fetchStatus,
+    handleRealtimeProgress,
   };
 }

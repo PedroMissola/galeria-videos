@@ -2,6 +2,9 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import { DB_PATH, DB_WAL_PATH } from '../config/paths.js';
 import { db } from '../database/db.js';
+import { getDatabaseHealthSnapshot } from '../database/enterpriseSchema.js';
+import { ioCoordinator } from '../database/ioCoordinator.js';
+import { resourceGuard } from '../runtime/resourceGuard.js';
 
 const router = Router();
 
@@ -43,9 +46,20 @@ router.get('/deep', async (_req, res) => {
     latencyMs = Date.now() - start;
   }
 
+  let snapshot: ReturnType<typeof getDatabaseHealthSnapshot> | null = null;
+  if (dbOk) {
+    try {
+      snapshot = getDatabaseHealthSnapshot(
+        db,
+        ioCoordinator.getMetrics(),
+        resourceGuard.getWalSizeMB(),
+      );
+    } catch {}
+  }
+
   res.json({
     ok: dbOk && driveOk,
-    db: { ok: dbOk, sizeBytes, walSizeBytes },
+    db: { ok: dbOk, sizeBytes, walSizeBytes, snapshot },
     drive: { ok: driveOk, latencyMs },
     uptime: Math.floor(process.uptime()),
     version: '1.0.0',

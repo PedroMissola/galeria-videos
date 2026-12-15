@@ -3,9 +3,9 @@ import { db } from '../database/db.js';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
 import {
   classifyVideoMetadata,
-  runClassificationForUser,
 } from '../services/videoClassifier.js';
 import { classifyVideoSpecs } from '../services/taxonomy.js';
+import { jobOrchestrator } from '../runtime/jobOrchestrator.js';
 import {
   getPipelineSchedulerStatus,
   triggerManualPipelineEnhancement,
@@ -110,10 +110,15 @@ router.post('/process', (req: AuthedRequest, res) => {
     });
   }
 
-  const summary = runClassificationForUser(sub);
-  res.json({
+  const job = jobOrchestrator.enqueue({
+    userId: sub,
+    type: 'semantic-classify',
+    priority: 100,
+  });
+  res.status(202).json({
     ok: true,
-    total: summary.processed,
+    queued: true,
+    job,
   });
 });
 
@@ -192,16 +197,17 @@ router.get('/scheduler', (_req: AuthedRequest, res) => {
  * POST /api/pipeline/scheduler/run-now
  * Dispara uma execução manual do aprimoramento imediatamente sem precisar de terminal
  */
-router.post('/scheduler/run-now', async (_req: AuthedRequest, res) => {
+router.post('/scheduler/run-now', async (req: AuthedRequest, res) => {
   try {
-    const result = await triggerManualPipelineEnhancement();
-    res.json({
+    const result = await triggerManualPipelineEnhancement(req.user!.id);
+    res.status(202).json({
       ok: true,
-      message: 'Aprimoramento global do pipeline concluído com sucesso.',
+      queued: true,
+      message: 'Reclassificação semântica enfileirada no worker CPU.',
       result,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Falha ao executar aprimoramento' });
+    res.status(500).json({ error: err?.message || 'Falha ao enfileirar aprimoramento' });
   }
 });
 

@@ -1,5 +1,6 @@
 import { getValidDriveAccessToken } from './driveAuth.js';
 import { logger } from '../utils/logger.js';
+import { resourceGuard } from '../runtime/resourceGuard.js';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 
@@ -68,6 +69,7 @@ export async function driveApiJson<T = any>({
         const retryAfterHeader = res.headers.get('retry-after');
         const retryAfterMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : 0;
         const backoffMs = Math.max(retryAfterMs, 1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 400);
+        resourceGuard.reportDriveBackoff(backoffMs);
         attempt += 1;
         logger.warn('Google Drive API transient error, retrying', {
           status: res.status,

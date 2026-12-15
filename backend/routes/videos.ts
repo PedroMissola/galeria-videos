@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
+import { getCatalogVersion } from '../database/db.js';
+import { jobOrchestrator } from '../runtime/jobOrchestrator.js';
+import { isThumbnailCached } from '../services/mediaService.js';
 import {
   autocompleteCatalog,
   getSimilarVideos,
@@ -14,6 +17,17 @@ router.use(...authedMiddleware);
 // GET /api/videos — server-side FTS5 search, filtering, sorting, grouping, facets & pagination
 router.get('/', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
+  const catalogVersion = getCatalogVersion(userId);
+  const queryHash = crypto
+    .createHash('sha1')
+    .update(`${userId}:${req.originalUrl}`)
+    .digest('hex')
+    .slice(0, 12);
+  const etag = `W/"v${catalogVersion}-${queryHash}"`;
+
+  if (req.headers['if-none-match'] === etag) {
+    return res.status(304).end();
+  }
 
   const result = queryCatalog(userId, {
     q: req.query.q ? String(req.query.q) : undefined,
@@ -29,28 +43,24 @@ router.get('/', (req: AuthedRequest, res) => {
     groupPreviewLimit: req.query.groupPreviewLimit ? Number(req.query.groupPreviewLimit) : 12,
   });
 
-  const etag = `"cat-${crypto
-    .createHash('sha1')
-    .update(
-      JSON.stringify([
-        userId,
-        result.summary.lastSyncTime,
-        result.summary.favoritesCount,
-        result.pagination.page,
-        result.pagination.totalItems,
-        req.originalUrl,
-      ]),
-    )
-    .digest('hex')
-    .slice(0, 16)}"`;
-
-  if (req.headers['if-none-match'] === etag) {
-    return res.status(304).end();
-  }
-
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'private, no-cache');
-  res.json(result);
+  res.json({ ...result, catalogVersion });
+
+  // Opportunistically warm uncached thumbnails for the current page in low-priority background pool
+  const visibleIds =
+    result.mode === 'grid'
+      ? result.items.map((v) => v.id)
+      : result.groups.flatMap((g) => g.videos.map((v) => v.id));
+  const missingThumbIds = visibleIds.filter((id) => !isThumbnailCached(userId, id, 640));
+  if (missingThumbIds.length > 0) {
+    jobOrchestrator.enqueue({
+      userId,
+      type: 'thumb-warm',
+      priority: 10,
+      payload: { videoIds: missingThumbIds.slice(0, 24), width: 640 },
+    });
+  }
 });
 
 // GET /api/videos/autocomplete?q=...

@@ -1,36 +1,42 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from './hooks/useAuth';
 import { useCatalogQuery } from './hooks/useCatalogQuery';
 import { useScanJob } from './hooks/useScanJob';
+import { useRealtimeEvents } from './hooks/useRealtimeEvents';
 import { useFavorites } from './hooks/useFavorites';
 import { useNdiPlaylist } from './hooks/useNdiPlaylist';
 import { api } from './services/api';
 import type { VideoGroup } from './services/tags';
-import type { DriveFolder, DriveVideo, ResolutionCategory, SortOption } from './types';
+import type { DriveFolder, DriveVideo, ResolutionCategory } from './types';
 import { LoginView } from './pages/LoginView';
-import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { FilterBar, type GroupByOption } from './components/gallery/FilterBar';
 import { VideoCard } from './components/gallery/VideoCard';
-import { VideoPlayerModal } from './components/gallery/VideoPlayerModal';
 import { FolderSelectorModal } from './components/gallery/FolderSelectorModal';
 import { Pagination } from './components/gallery/Pagination';
-import { LiveStudio } from './components/studio/LiveStudio';
 import {
   FolderOpen,
   Filter,
   RefreshCw,
   FolderSearch,
-  Sparkles,
-  Tag,
-  Folder,
-  Monitor,
   ChevronDown,
   ChevronUp,
   Radio,
   AlertTriangle,
   KeyRound,
 } from 'lucide-react';
+
+const LiveStudio = React.lazy(() => import('./components/studio/LiveStudio'));
+const VideoPlayerModal = React.lazy(() => import('./components/gallery/VideoPlayerModal'));
+const AnalyticsPanel = React.lazy(() => import('./components/analytics/AnalyticsPanel'));
+const SystemControlPanel = React.lazy(() => import('./components/system/SystemControlPanel'));
+
+const PanelFallback = () => (
+  <div className="flex-1 flex items-center justify-center py-24 text-neutral-500 gap-2.5 text-xs">
+    <div className="w-4 h-4 border-2 border-neutral-800 border-t-white rounded-full animate-spin" />
+    <span>Carregando módulo...</span>
+  </div>
+);
 
 export default function App() {
   const {
@@ -54,7 +60,13 @@ export default function App() {
     isLoading: isCatalogLoading,
     error: catalogError,
     refetch: refetchCatalog,
+    handleCatalogDelta,
   } = useCatalogQuery(user?.id ?? null);
+
+  const [sseConnected, setSseConnected] = useState(false);
+  const [thumbVersions, setThumbVersions] = useState<Record<string, number>>({});
+  const [jobFailureAlert, setJobFailureAlert] = useState<{ type: string; error: string } | null>(null);
+  const [jobsEventTick, setJobsEventTick] = useState(0);
 
   const {
     isScanning,
@@ -62,7 +74,33 @@ export default function App() {
     statusMessage: scanStatusMessage,
     start: startScan,
     cancel: cancelScan,
-  } = useScanJob(user?.id ?? null, refetchCatalog);
+    handleRealtimeProgress,
+  } = useScanJob(user?.id ?? null, refetchCatalog, sseConnected);
+
+  const { isConnected } = useRealtimeEvents(user?.id ?? null, {
+    onJobProgress: (payload) => {
+      handleRealtimeProgress(payload);
+      setJobsEventTick((t) => t + 1);
+    },
+    onJobStatus: (payload) => {
+      setJobsEventTick((t) => t + 1);
+      if (payload?.status === 'failed') {
+        setJobFailureAlert({
+          type: String(payload.type || 'worker'),
+          error: String(payload.error || 'Falha na execução em segundo plano.'),
+        });
+      }
+    },
+    onCatalogDelta: handleCatalogDelta,
+    onThumbnailReady: ({ videoId }) => {
+      if (!videoId) return;
+      setThumbVersions((prev) => ({ ...prev, [videoId]: (prev[videoId] || 0) + 1 }));
+    },
+  });
+
+  useEffect(() => {
+    setSseConnected(isConnected);
+  }, [isConnected]);
 
   const { favorites, toggle: handleToggleFavorite } = useFavorites(user?.id ?? null);
   const { playlist: ndiPlaylist, update: setNdiPlaylist, toggle: handleToggleNdiPlaylist } =
@@ -73,9 +111,7 @@ export default function App() {
   const [gridDensity, setGridDensity] = useState<'compact' | 'normal' | 'large'>('normal');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [activeVideo, setActiveVideo] = useState<DriveVideo | null>(null);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : false,
-  );
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   // Load persisted UI preferences (only override limit if not explicitly set in URL)
   useEffect(() => {
@@ -255,23 +291,12 @@ export default function App() {
     });
   };
 
-  const lastSyncFormatted = useMemo(() => {
-    const lastSyncTime = summary?.lastSyncTime;
-    if (!lastSyncTime) return null;
-    const diffMinutes = Math.floor((Date.now() - lastSyncTime) / 60000);
-    if (diffMinutes < 1) return 'SQLite: sincronizado agora';
-    if (diffMinutes < 60) return `SQLite (${diffMinutes}m atrás)`;
-    const diffHours = Math.floor(diffMinutes / 60);
-    if (diffHours < 24) return `SQLite (${diffHours}h atrás)`;
-    return `SQLite (${Math.floor(diffHours / 24)}d atrás)`;
-  }, [summary?.lastSyncTime]);
-
   const gridClasses = useMemo(() => {
     if (gridDensity === 'compact') {
       return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3';
     }
     if (gridDensity === 'large') {
-      return 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6';
+      return 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5';
     }
     return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4';
   }, [gridDensity]);
@@ -293,9 +318,9 @@ export default function App() {
 
   if (isAuthChecking) {
     return (
-      <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center text-zinc-400 gap-4">
-        <div className="w-8 h-8 border-2 border-zinc-800 border-t-blue-500 rounded-full animate-spin" />
-        <p className="text-sm font-medium tracking-wide">Verificando sessão...</p>
+      <div className="min-h-screen bg-black flex flex-col items-center justify-center text-neutral-400 gap-3">
+        <div className="w-7 h-7 border-2 border-neutral-800 border-t-white rounded-full animate-spin" />
+        <p className="text-xs font-medium tracking-wide">Verificando sessão...</p>
       </div>
     );
   }
@@ -308,24 +333,26 @@ export default function App() {
   const filteredCount = summary?.filteredCount ?? 0;
 
   return (
-    <div className="h-screen bg-zinc-950 text-zinc-100 flex overflow-hidden selection:bg-blue-600 selection:text-white">
+    <div className="h-screen bg-black text-neutral-100 flex overflow-hidden selection:bg-white selection:text-black">
       <Sidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         activeTab={filters.tab}
         onTabChange={(tab) => updateFilters({ tab }, false)}
+        showOnlyFavorites={filters.favorites}
+        favoritesCount={summary?.favoritesCount ?? favorites.size}
+        onSelectGallery={() => updateFilters({ tab: 'gallery', favorites: false })}
+        onSelectFavorites={() => updateFilters({ tab: 'gallery', favorites: true })}
         ndiPlaylistCount={ndiPlaylist.length}
         currentFolder={currentRootFolder}
         onOpenFolderPicker={handleOpenFolderPicker}
         folders={subfolders}
         selectedFolderId={filters.folderId}
-        onSelectFolder={(folderId) => updateFilters({ folderId })}
+        onSelectFolder={(folderId) => updateFilters({ tab: 'gallery', folderId })}
         topTags={topTags}
         selectedTag={filters.tag}
-        onSelectTag={(tag) => updateFilters({ tag })}
+        onSelectTag={(tag) => updateFilters({ tab: 'gallery', tag })}
         totalVideos={totalCatalogVideos}
-        totalSizeFormatted={summary?.totalCatalogSizeFormatted ?? '0 B'}
-        lastSyncFormatted={lastSyncFormatted}
         isScanning={isScanning}
         onRefresh={handleRefresh}
         onCancelScan={cancelScan}
@@ -336,37 +363,37 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-y-auto scrollbar-thin">
-        <Header
-          user={user}
-          currentFolder={currentRootFolder}
-          totalVideos={totalCatalogVideos}
-          filteredCount={filteredCount}
-          totalSizeFormatted={summary?.totalCatalogSizeFormatted ?? '0 B'}
-          isScanning={isScanning}
-          onRefresh={handleRefresh}
-          onOpenFolderPicker={handleOpenFolderPicker}
-          onLogout={handleLogout}
-          lastSyncFormatted={lastSyncFormatted}
-          driveConnected={driveConnected}
-          onConnectDrive={handleConnectDrive}
-          activeTab={filters.tab}
-          onTabChange={(tab) => updateFilters({ tab }, false)}
-          ndiPlaylistCount={ndiPlaylist.length}
-          isSidebarOpen={isSidebarOpen}
-          onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
-        />
-
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-y-auto scrollbar-thin bg-black">
         {filters.tab === 'ndi-studio' ? (
-          <LiveStudio
-            playlist={ndiPlaylist}
-            onUpdatePlaylist={setNdiPlaylist}
-            groups={catalogData?.groups ?? []}
-            favorites={favorites}
-            driveConnected={driveConnected}
-            onConnectDrive={handleConnectDrive}
-            onBackToGallery={() => updateFilters({ tab: 'gallery' }, false)}
-          />
+          <Suspense fallback={<PanelFallback />}>
+            <LiveStudio
+              playlist={ndiPlaylist}
+              onUpdatePlaylist={setNdiPlaylist}
+              groups={catalogData?.groups ?? []}
+              favorites={favorites}
+              driveConnected={driveConnected}
+              onConnectDrive={handleConnectDrive}
+              onBackToGallery={() => updateFilters({ tab: 'gallery' }, false)}
+              onOpenMobileMenu={() => setIsSidebarOpen(true)}
+            />
+          </Suspense>
+        ) : filters.tab === 'analytics' ? (
+          <Suspense fallback={<PanelFallback />}>
+            <AnalyticsPanel
+              onPlayVideo={(v) => setActiveVideo(v)}
+              onFilterByTag={(tagName) => updateFilters({ tab: 'gallery', q: tagName, tag: null })}
+              onFilterByFormat={(format) => updateFilters({ tab: 'gallery', format })}
+              onOpenMobileMenu={() => setIsSidebarOpen(true)}
+            />
+          </Suspense>
+        ) : filters.tab === 'system' ? (
+          <Suspense fallback={<PanelFallback />}>
+            <SystemControlPanel
+              sseConnected={sseConnected}
+              refreshSignal={jobsEventTick}
+              onOpenMobileMenu={() => setIsSidebarOpen(true)}
+            />
+          </Suspense>
         ) : (
           <>
             <FilterBar
@@ -382,7 +409,6 @@ export default function App() {
               onGridDensityChange={handleGridDensityChange}
               showOnlyFavorites={filters.favorites}
               onToggleFavorites={() => updateFilters({ favorites: !filters.favorites })}
-              favoritesCount={summary?.favoritesCount ?? favorites.size}
               selectedTag={filters.tag}
               onSelectTag={(tag) => updateFilters({ tag })}
               selectedFolderId={filters.folderId}
@@ -390,52 +416,57 @@ export default function App() {
               onResetFilters={resetAllFilters}
               groupBy={filters.groupBy}
               onGroupByChange={(groupBy: GroupByOption) => updateFilters({ groupBy })}
+              onOpenMobileMenu={() => setIsSidebarOpen(true)}
             />
 
-            <main className="flex-1 max-w-7xl w-full mx-auto px-4 md:px-8 py-6">
-              {driveNeedsReconnect && (
-                <div className="mb-6 p-4 rounded-2xl bg-amber-950/60 border border-amber-500/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-200 text-xs shadow-lg">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
-                      <AlertTriangle className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <p className="font-semibold text-amber-100 text-sm">
-                        Autorização do Google Drive pendente ou expirada
-                      </p>
-                      <p className="text-amber-300/80 text-[11px] mt-0.5">
-                        Você pode navegar pelo catálogo normalmente. Conecte o Google Drive para reproduzir, baixar ou sincronizar novos vídeos.
-                      </p>
-                    </div>
+            <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+              {jobFailureAlert && (
+                <div className="mb-5 px-4 py-2.5 rounded-xl bg-red-950/60 border border-red-800/70 flex items-center justify-between gap-3 text-xs text-red-200">
+                  <div className="flex items-center gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                    <span>
+                      Falha no serviço <strong>{jobFailureAlert.type}</strong>: {jobFailureAlert.error}
+                    </span>
                   </div>
                   <button
+                    type="button"
+                    onClick={() => setJobFailureAlert(null)}
+                    className="cursor-pointer px-2.5 py-1 rounded-lg bg-red-900/60 hover:bg-red-800 text-red-100"
+                  >
+                    Dispensar
+                  </button>
+                </div>
+              )}
+
+              {driveNeedsReconnect && (
+                <div className="mb-5 px-4 py-2.5 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5 text-neutral-200">
+                    <AlertTriangle className="w-4 h-4 text-neutral-400 shrink-0" />
+                    <span className="font-medium">Autorização do Google Drive expirada.</span>
+                  </div>
+                  <button
+                    type="button"
                     onClick={handleConnectDrive}
-                    className="cursor-pointer shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors shadow-md shadow-amber-500/20"
+                    className="cursor-pointer shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black font-medium text-xs transition-colors"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>Conectar Google Drive</span>
+                    <span>Conectar Drive</span>
                   </button>
                 </div>
               )}
 
               {isScanning && (
-                <div className="mb-6 p-4 rounded-2xl bg-blue-950/30 border border-blue-800/50 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-xl bg-blue-600/20 text-blue-400 flex items-center justify-center">
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-medium text-blue-200">
-                        {scanStatusMessage || 'Indexando Google Drive em segundo plano...'}
-                      </p>
-                      <p className="text-xs text-blue-400/80">
-                        A galeria continua utilizável enquanto os lotes são atualizados no SQLite.
-                      </p>
-                    </div>
+                <div className="mb-5 px-4 py-2.5 rounded-xl bg-neutral-950 border border-neutral-800 flex items-center justify-between gap-4 text-xs">
+                  <div className="flex items-center gap-2.5 text-neutral-200 min-w-0">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-white shrink-0" />
+                    <span className="truncate">
+                      {scanStatusMessage || 'Indexando Google Drive...'}
+                    </span>
                   </div>
                   <button
+                    type="button"
                     onClick={cancelScan}
-                    className="cursor-pointer px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs text-zinc-300"
+                    className="cursor-pointer shrink-0 px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 hover:text-white transition-colors"
                   >
                     Cancelar
                   </button>
@@ -443,14 +474,12 @@ export default function App() {
               )}
 
               {(scanError || catalogError) && (
-                <div className="mb-6 p-4 rounded-2xl bg-red-950/40 border border-red-800/60 flex items-center justify-between gap-4 text-red-300 text-sm">
-                  <div>
-                    <p className="font-semibold">Erro na operação</p>
-                    <p className="text-xs text-red-400 mt-0.5">{scanError || catalogError}</p>
-                  </div>
+                <div className="mb-5 px-4 py-2.5 rounded-xl bg-neutral-950 border border-neutral-700 flex items-center justify-between gap-4 text-xs">
+                  <span className="text-neutral-200 truncate">{scanError || catalogError}</span>
                   <button
+                    type="button"
                     onClick={handleRefresh}
-                    className="cursor-pointer px-3 py-1.5 rounded-lg bg-red-900/50 hover:bg-red-800/60 text-xs font-medium text-red-100"
+                    className="cursor-pointer shrink-0 px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black font-medium text-xs transition-colors"
                   >
                     Tentar novamente
                   </button>
@@ -462,169 +491,127 @@ export default function App() {
                   {Array.from({ length: 8 }).map((_, i) => (
                     <div
                       key={i}
-                      className="rounded-2xl bg-zinc-900/50 border border-zinc-800/60 overflow-hidden animate-pulse"
+                      className="rounded-xl bg-neutral-950 border border-neutral-900 overflow-hidden animate-pulse"
                     >
-                      <div className="aspect-video bg-zinc-800/70" />
-                      <div className="p-3.5 space-y-2.5">
-                        <div className="h-3 bg-zinc-800 rounded w-2/3" />
-                        <div className="h-4 bg-zinc-800 rounded w-full" />
+                      <div className="aspect-video bg-neutral-900" />
+                      <div className="p-3 space-y-2">
+                        <div className="h-3 bg-neutral-900 rounded w-2/3" />
+                        <div className="h-2.5 bg-neutral-900 rounded w-1/2" />
                       </div>
                     </div>
                   ))}
                 </div>
               ) : totalCatalogVideos === 0 && !isScanning ? (
-                <div className="flex flex-col items-center justify-center py-20 px-4 text-center border border-dashed border-zinc-800 rounded-3xl bg-zinc-900/20">
-                  <div className="w-16 h-16 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500 mb-4 shadow-inner">
-                    <FolderOpen className="w-8 h-8" />
+                <div className="flex flex-col items-center justify-center py-20 px-4 text-center border border-dashed border-neutral-800 rounded-2xl bg-neutral-950">
+                  <div className="w-12 h-12 rounded-xl bg-neutral-900 border border-neutral-800 flex items-center justify-center text-neutral-400 mb-4">
+                    <FolderOpen className="w-6 h-6" />
                   </div>
-                  <h3 className="text-lg font-semibold text-zinc-200 mb-2">
-                    Nenhum vídeo encontrado nesta pasta
+                  <h3 className="text-sm font-medium text-white mb-1.5">
+                    Nenhum vídeo encontrado
                   </h3>
-                  <p className="text-sm text-zinc-400 max-w-md mb-6">
+                  <p className="text-xs text-neutral-500 max-w-sm mb-5">
                     {currentRootFolder
-                      ? `A pasta "${currentRootFolder.name}" não possui vídeos indexados ainda.`
-                      : 'Conecte seu Google Drive e selecione a pasta raiz (ex: FUNDOS) para iniciar a indexação.'}
+                      ? `A pasta "${currentRootFolder.name}" não possui vídeos indexados.`
+                      : 'Conecte o Google Drive e selecione uma pasta raiz.'}
                   </p>
-                  <div className="flex flex-wrap items-center justify-center gap-3">
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
                     {!driveConnected ? (
                       <button
+                        type="button"
                         onClick={handleConnectDrive}
-                        className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-sm font-semibold transition-colors"
+                        className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium transition-colors"
                       >
-                        <KeyRound className="w-4 h-4" />
-                        <span>Conectar Google Drive</span>
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Conectar Drive</span>
                       </button>
                     ) : (
                       <button
+                        type="button"
                         onClick={handleOpenFolderPicker}
-                        className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-colors"
+                        className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium transition-colors"
                       >
-                        <FolderSearch className="w-4 h-4" />
-                        <span>Selecionar outra pasta</span>
+                        <FolderSearch className="w-3.5 h-3.5" />
+                        <span>Selecionar pasta</span>
                       </button>
                     )}
                     {currentRootFolder && driveConnected && (
                       <button
+                        type="button"
                         onClick={handleRefresh}
-                        className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium transition-colors"
+                        className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-200 text-xs font-medium transition-colors"
                       >
-                        <RefreshCw className="w-4 h-4" />
-                        <span>Sincronizar agora</span>
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Sincronizar</span>
                       </button>
                     )}
                   </div>
                 </div>
               ) : filteredCount === 0 ? (
-                <div className="flex flex-col items-center justify-center py-20 px-4 text-center border border-dashed border-zinc-800 rounded-3xl bg-zinc-900/20">
-                  <div className="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500 mb-4">
-                    <Filter className="w-6 h-6" />
+                <div className="flex flex-col items-center justify-center py-20 px-4 text-center border border-dashed border-neutral-800 rounded-2xl bg-neutral-950">
+                  <div className="w-11 h-11 rounded-xl bg-neutral-900 border border-neutral-800 flex items-center justify-center text-neutral-400 mb-3">
+                    <Filter className="w-5 h-5" />
                   </div>
-                  <h3 className="text-base font-semibold text-zinc-200 mb-1">
-                    Nenhum vídeo corresponde aos filtros
+                  <h3 className="text-sm font-medium text-white mb-1">
+                    Nenhum vídeo encontrado
                   </h3>
-                  <p className="text-xs text-zinc-400 mb-4">
-                    Tente ajustar a busca ou limpar os filtros ativos.
+                  <p className="text-xs text-neutral-500 mb-4">
+                    Ajuste a busca ou limpe os filtros ativos.
                   </p>
                   <button
+                    type="button"
                     onClick={resetAllFilters}
-                    className="cursor-pointer px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors"
+                    className="cursor-pointer px-4 py-2 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium transition-colors"
                   >
                     Limpar filtros
                   </button>
                 </div>
               ) : (
                 <>
-                  {/* Results Counter & Page Info */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-5 text-xs text-zinc-400">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                      {catalogData?.mode === 'grouped' && pagination ? (
-                        <span>
-                          Exibindo <strong className="text-zinc-200">{catalogData.groups.length}</strong> de{' '}
-                          <strong className="text-zinc-200">{pagination.totalGroups}</strong> grupos ({filteredCount} vídeos)
-                        </span>
-                      ) : pagination ? (
-                        <span>
-                          Exibindo{' '}
-                          <strong className="text-zinc-200">
-                            {(pagination.page - 1) * pagination.limit + 1}–
-                            {Math.min(pagination.page * pagination.limit, pagination.totalItems)}
-                          </strong>{' '}
-                          de <strong className="text-zinc-200">{pagination.totalItems}</strong>{' '}
-                          {pagination.totalItems === 1 ? 'vídeo' : 'vídeos'}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {pagination && pagination.totalPages > 1 && (
-                      <span className="text-zinc-500 font-mono text-[11px]">
-                        Página {pagination.page} de {pagination.totalPages}
-                      </span>
-                    )}
-                  </div>
-
                   {/* Video Cards Grid or Paginated Grouped Sections */}
                   {catalogData?.mode === 'grouped' ? (
-                    <div className="space-y-6">
+                    <div className="space-y-8">
                       {catalogData.groups.map((group) => {
                         const isCollapsed = collapsedGroups.has(group.id);
                         return (
-                          <div
-                            key={group.id}
-                            className="bg-zinc-900/40 border border-zinc-800/80 rounded-2xl p-4 md:p-5 transition-all"
-                          >
-                            <div className="flex items-center justify-between pb-3 border-b border-zinc-800/80 mb-4 gap-3">
-                              <div
+                          <section key={group.id}>
+                            <div className="flex items-center justify-between pb-2.5 border-b border-neutral-900 mb-4 gap-3">
+                              <button
+                                type="button"
                                 onClick={() => toggleCollapseGroup(group.id)}
-                                className="cursor-pointer flex items-center gap-2.5 min-w-0 select-none group"
+                                className="cursor-pointer flex items-center gap-2 min-w-0 text-left group"
                               >
-                                <div className="p-1.5 rounded-xl bg-zinc-800 text-blue-400 group-hover:bg-blue-600/20 transition-colors">
-                                  {filters.groupBy === 'theme' ? (
-                                    <Tag className="w-4 h-4" />
-                                  ) : filters.groupBy === 'folder' ? (
-                                    <Folder className="w-4 h-4 text-amber-400" />
-                                  ) : (
-                                    <Monitor className="w-4 h-4 text-indigo-400" />
-                                  )}
-                                </div>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <h3 className="text-sm md:text-base font-semibold text-zinc-100 group-hover:text-blue-400 transition-colors truncate">
-                                      {group.name}
-                                    </h3>
-                                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
-                                      {group.count} {group.count === 1 ? 'vídeo' : 'vídeos'}
-                                    </span>
-                                    {group.totalSizeFormatted && (
-                                      <span className="hidden sm:inline-block text-[11px] font-mono text-zinc-500">
-                                        • {group.totalSizeFormatted}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
+                                <h3 className="text-sm font-medium text-neutral-100 group-hover:text-white truncate">
+                                  {group.name}
+                                </h3>
+                                <span className="text-[11px] font-mono text-neutral-500 shrink-0">
+                                  {group.count}
+                                </span>
+                              </button>
 
-                              <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 <button
+                                  type="button"
                                   onClick={() => handleTransmitGroup(group)}
-                                  title={`Adicionar os ${group.count} vídeos deste grupo à fila OBS Live`}
-                                  className="cursor-pointer text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-red-600/15 hover:bg-red-600/25 text-red-400 border border-red-500/30 transition-colors flex items-center gap-1.5"
+                                  title={`Adicionar ${group.count} vídeos à fila OBS`}
+                                  className="cursor-pointer text-[11px] font-medium px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-200 border border-neutral-800 transition-colors flex items-center gap-1.5"
                                 >
-                                  <Radio className="w-3.5 h-3.5 animate-pulse" />
-                                  <span>Transmitir OBS ({group.count})</span>
+                                  <Radio className="w-3 h-3" />
+                                  <span>OBS</span>
                                 </button>
 
                                 <button
+                                  type="button"
                                   onClick={() => handleFilterSingleGroup(group)}
-                                  className="cursor-pointer text-[11px] font-medium px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors hidden sm:inline-block"
+                                  className="cursor-pointer text-[11px] font-medium px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-800 transition-colors hidden sm:inline-block"
                                 >
-                                  Filtrar só este
+                                  Filtrar
                                 </button>
 
                                 <button
+                                  type="button"
                                   onClick={() => toggleCollapseGroup(group.id)}
-                                  className="cursor-pointer p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
-                                  title={isCollapsed ? 'Expandir grupo' : 'Recolher grupo'}
+                                  className="cursor-pointer p-1 rounded-lg text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
+                                  title={isCollapsed ? 'Expandir' : 'Recolher'}
                                 >
                                   {isCollapsed ? (
                                     <ChevronDown className="w-4 h-4" />
@@ -648,22 +635,24 @@ export default function App() {
                                       onToggleFavorite={handleToggleFavoriteWithRefetch}
                                       isInNdiPlaylist={ndiPlaylist.some((v) => v.id === video.id)}
                                       onToggleNdiPlaylist={handleToggleNdiPlaylist}
+                                      thumbVersion={thumbVersions[video.id]}
                                     />
                                   ))}
                                 </div>
                                 {group.hasMoreVideos && (
-                                  <div className="mt-3 pt-3 border-t border-zinc-800/60 flex justify-end">
+                                  <div className="mt-3 flex justify-end">
                                     <button
+                                      type="button"
                                       onClick={() => handleFilterSingleGroup(group)}
-                                      className="cursor-pointer text-xs text-blue-400 hover:text-blue-300 font-medium"
+                                      className="cursor-pointer text-xs text-neutral-400 hover:text-white font-medium transition-colors"
                                     >
-                                      Ver todos os {group.count} vídeos deste grupo →
+                                      Ver todos ({group.count}) →
                                     </button>
                                   </div>
                                 )}
                               </>
                             )}
-                          </div>
+                          </section>
                         );
                       })}
                     </div>
@@ -679,6 +668,7 @@ export default function App() {
                           onToggleFavorite={handleToggleFavoriteWithRefetch}
                           isInNdiPlaylist={ndiPlaylist.some((v) => v.id === video.id)}
                           onToggleNdiPlaylist={handleToggleNdiPlaylist}
+                          thumbVersion={thumbVersions[video.id]}
                         />
                       ))}
                     </div>
@@ -710,28 +700,33 @@ export default function App() {
         )}
       </div>
 
-      <VideoPlayerModal
-        video={activeVideo}
-        onClose={() => setActiveVideo(null)}
-        hasNext={activeVideoIndex >= 0 && activeVideoIndex < visibleVideos.length - 1}
-        hasPrev={activeVideoIndex > 0}
-        onNext={() => {
-          if (activeVideoIndex >= 0 && activeVideoIndex < visibleVideos.length - 1) {
-            setActiveVideo(visibleVideos[activeVideoIndex + 1]);
-          }
-        }}
-        onPrev={() => {
-          if (activeVideoIndex > 0) {
-            setActiveVideo(visibleVideos[activeVideoIndex - 1]);
-          }
-        }}
-        currentIndex={Math.max(0, activeVideoIndex)}
-        totalCount={visibleVideos.length}
-        isFavorite={
-          activeVideo ? Boolean(activeVideo.isFavorite) || favorites.has(activeVideo.id) : false
-        }
-        onToggleFavorite={(id) => handleToggleFavoriteWithRefetch(id)}
-      />
+      {activeVideo && (
+        <Suspense fallback={null}>
+          <VideoPlayerModal
+            video={activeVideo}
+            onClose={() => setActiveVideo(null)}
+            onSelectVideo={(v) => setActiveVideo(v)}
+            hasNext={activeVideoIndex >= 0 && activeVideoIndex < visibleVideos.length - 1}
+            hasPrev={activeVideoIndex > 0}
+            onNext={() => {
+              if (activeVideoIndex >= 0 && activeVideoIndex < visibleVideos.length - 1) {
+                setActiveVideo(visibleVideos[activeVideoIndex + 1]);
+              }
+            }}
+            onPrev={() => {
+              if (activeVideoIndex > 0) {
+                setActiveVideo(visibleVideos[activeVideoIndex - 1]);
+              }
+            }}
+            currentIndex={Math.max(0, activeVideoIndex)}
+            totalCount={visibleVideos.length}
+            isFavorite={
+              activeVideo ? Boolean(activeVideo.isFavorite) || favorites.has(activeVideo.id) : false
+            }
+            onToggleFavorite={(id) => handleToggleFavoriteWithRefetch(id)}
+          />
+        </Suspense>
+      )}
 
       <FolderSelectorModal
         isOpen={isFolderPickerOpen}
