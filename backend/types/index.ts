@@ -64,6 +64,17 @@ export interface DriveVideo {
   tagsExtraidas?: string[];
   categoriaAgrupamento?: string;
   extensao?: string;
+
+  // ML 3-Layer fields
+  cleanName?: string;
+  mlFamily?: string;
+  mlSubfamily?: string;
+  functionalCategory?: string;
+  colors?: string[];
+  modifiers?: string[];
+  language?: string;
+  mediaStatus?: 'valid' | 'corrupted';
+  nameFormatMismatch?: boolean;
 }
 
 export interface DriveFolder {
@@ -80,4 +91,5 @@ export interface AuthedUser {
   email?: string;
   name?: string;
   picture?: string;
+  role?: 'admin' | 'user';
 }

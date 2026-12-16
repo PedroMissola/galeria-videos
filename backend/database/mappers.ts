@@ -46,6 +46,17 @@ export function mapVideo(row: any): DriveVideo {
     tagsExtraidas: parseTags(row.tags_extraidas),
     categoriaAgrupamento: row.categoria_agrupamento || undefined,
     extensao: row.extensao || undefined,
+
+    // ML 3-Layer fields
+    cleanName: row.clean_name || undefined,
+    mlFamily: row.ml_family || undefined,
+    mlSubfamily: row.ml_subfamily || undefined,
+    functionalCategory: row.functional_category || undefined,
+    colors: parseTags(row.colors_json),
+    modifiers: parseTags(row.modifiers_json),
+    language: row.language || undefined,
+    mediaStatus: row.media_status === 'corrupted' ? 'corrupted' : 'valid',
+    nameFormatMismatch: Boolean(row.name_format_mismatch),
   };
 }
 

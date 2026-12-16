@@ -31,6 +31,15 @@ interface FilterBarProps {
   onSelectTag: (tag: string | null) => void;
   selectedFolderId: string;
   selectedFolderName?: string;
+  selectedCategory?: string;
+  onSelectCategory?: (category: string) => void;
+  availableCategories?: Array<{ category: string; count: number }>;
+  selectedColor?: string;
+  onSelectColor?: (color: string) => void;
+  availableColors?: Array<{ color: string; count: number }>;
+  selectedLanguage?: string;
+  onSelectLanguage?: (language: string) => void;
+  availableLanguages?: Array<{ language: string; count: number }>;
   onResetFilters: () => void;
   groupBy: GroupByOption;
   onGroupByChange: (groupBy: GroupByOption) => void;
@@ -54,6 +63,15 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   onSelectTag,
   selectedFolderId,
   selectedFolderName,
+  selectedCategory = 'all',
+  onSelectCategory,
+  availableCategories = [],
+  selectedColor = 'all',
+  onSelectColor,
+  availableColors = [],
+  selectedLanguage = 'all',
+  onSelectLanguage,
+  availableLanguages = [],
   onResetFilters,
   groupBy,
   onGroupByChange,
@@ -79,7 +97,12 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   );
 
   const hasSecondaryChips =
-    showOnlyFavorites || Boolean(selectedTag) || selectedFolderId !== 'all';
+    showOnlyFavorites ||
+    Boolean(selectedTag) ||
+    selectedFolderId !== 'all' ||
+    selectedCategory !== 'all' ||
+    selectedColor !== 'all' ||
+    selectedLanguage !== 'all';
 
   return (
     <div className="sticky top-0 z-20 bg-black/90 backdrop-blur-md border-b border-neutral-900 px-4 sm:px-6 lg:px-8 py-3 space-y-2.5">
@@ -183,34 +206,88 @@ export const FilterBar: React.FC<FilterBarProps> = ({
         </div>
       </div>
 
-      {/* Format Filters */}
-      <div className="max-w-[1600px] mx-auto flex items-center gap-1.5 overflow-x-auto scrollbar-none">
-        {visibleResolutions.map((item) => {
-          const isActive = selectedResolution === item.id;
-          const count = resolutionCounts[item.id] ?? 0;
+      {/* Format Filters & ML Facets */}
+      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+          {visibleResolutions.map((item) => {
+            const isActive = selectedResolution === item.id;
+            const count = resolutionCounts[item.id] ?? 0;
 
-          return (
-            <button
-              type="button"
-              key={item.id}
-              onClick={() => onSelectResolution(item.id)}
-              className={`cursor-pointer shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs transition-colors ${
-                isActive
-                  ? 'bg-white text-black font-medium'
-                  : 'bg-neutral-950 border border-neutral-800/80 text-neutral-400 hover:text-white hover:border-neutral-700'
-              }`}
-            >
-              <span>{item.label}</span>
-              <span
-                className={`text-[10px] font-mono ${
-                  isActive ? 'text-neutral-600' : 'text-neutral-600'
+            return (
+              <button
+                type="button"
+                key={item.id}
+                onClick={() => onSelectResolution(item.id)}
+                className={`cursor-pointer shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                  isActive
+                    ? 'bg-white text-black font-medium'
+                    : 'bg-neutral-950 border border-neutral-800/80 text-neutral-400 hover:text-white hover:border-neutral-700'
                 }`}
               >
-                {count}
-              </span>
-            </button>
-          );
-        })}
+                <span>{item.label}</span>
+                <span
+                  className={`text-[10px] font-mono ${
+                    isActive ? 'text-neutral-600' : 'text-neutral-600'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {(availableCategories.length > 0 || availableColors.length > 0 || availableLanguages.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {onSelectCategory && availableCategories.length > 0 && (
+              <select
+                value={selectedCategory}
+                onChange={(e) => onSelectCategory(e.target.value)}
+                aria-label="Filtrar por categoria"
+                className="cursor-pointer px-2.5 py-1 rounded-lg bg-neutral-950 border border-neutral-800 text-neutral-300 text-xs focus:outline-none focus:border-neutral-600"
+              >
+                <option value="all">Todas categorias</option>
+                {availableCategories.map((c) => (
+                  <option key={c.category} value={c.category}>
+                    {c.category} ({c.count})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {onSelectColor && availableColors.length > 0 && (
+              <select
+                value={selectedColor}
+                onChange={(e) => onSelectColor(e.target.value)}
+                aria-label="Filtrar por cor"
+                className="cursor-pointer px-2.5 py-1 rounded-lg bg-neutral-950 border border-neutral-800 text-neutral-300 text-xs focus:outline-none focus:border-neutral-600"
+              >
+                <option value="all">Todas cores</option>
+                {availableColors.map((c) => (
+                  <option key={c.color} value={c.color}>
+                    {c.color} ({c.count})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {onSelectLanguage && availableLanguages.length > 1 && (
+              <select
+                value={selectedLanguage}
+                onChange={(e) => onSelectLanguage(e.target.value)}
+                aria-label="Filtrar por idioma"
+                className="cursor-pointer px-2.5 py-1 rounded-lg bg-neutral-950 border border-neutral-800 text-neutral-300 text-xs focus:outline-none focus:border-neutral-600"
+              >
+                <option value="all">Todos idiomas</option>
+                {availableLanguages.map((l) => (
+                  <option key={l.language} value={l.language}>
+                    {l.language} ({l.count})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Secondary Active Chips */}
@@ -243,6 +320,36 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-neutral-900 border border-neutral-700 text-neutral-200 hover:text-white"
             >
               <span>Pasta: {selectedFolderName || selectedFolderId}</span>
+              <X className="w-3 h-3 text-neutral-400" />
+            </button>
+          )}
+          {selectedCategory !== 'all' && onSelectCategory && (
+            <button
+              type="button"
+              onClick={() => onSelectCategory('all')}
+              className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-neutral-900 border border-neutral-700 text-neutral-200 hover:text-white"
+            >
+              <span>Categoria: {selectedCategory}</span>
+              <X className="w-3 h-3 text-neutral-400" />
+            </button>
+          )}
+          {selectedColor !== 'all' && onSelectColor && (
+            <button
+              type="button"
+              onClick={() => onSelectColor('all')}
+              className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-neutral-900 border border-neutral-700 text-neutral-200 hover:text-white"
+            >
+              <span>Cor: {selectedColor}</span>
+              <X className="w-3 h-3 text-neutral-400" />
+            </button>
+          )}
+          {selectedLanguage !== 'all' && onSelectLanguage && (
+            <button
+              type="button"
+              onClick={() => onSelectLanguage('all')}
+              className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-neutral-900 border border-neutral-700 text-neutral-200 hover:text-white"
+            >
+              <span>Idioma: {selectedLanguage}</span>
               <X className="w-3 h-3 text-neutral-400" />
             </button>
           )}

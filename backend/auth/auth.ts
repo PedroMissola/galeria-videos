@@ -38,6 +38,18 @@ function tableExists(name: string): boolean {
   return Boolean(row);
 }
 
+function isConfiguredAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const raw = process.env.ADMIN_EMAILS;
+  if (!raw) return false;
+  const normalized = email.trim().toLowerCase();
+  return raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(normalized);
+}
+
 export function reconcileLegacyUser(userId: string, googleAccountId?: string) {
   if (!userId) return;
 
@@ -45,20 +57,42 @@ export function reconcileLegacyUser(userId: string, googleAccountId?: string) {
     .prepare('SELECT id, email, name, image FROM "user" WHERE id = ? LIMIT 1')
     .get(userId) as { id: string; email?: string; name?: string; image?: string } | undefined;
 
+  const existingUser = db
+    .prepare('SELECT role FROM users WHERE sub = ? LIMIT 1')
+    .get(userId) as { role?: string } | undefined;
+  const legacyUser =
+    googleAccountId && googleAccountId !== userId
+      ? (db.prepare('SELECT role FROM users WHERE sub = ? LIMIT 1').get(googleAccountId) as
+          | { role?: string }
+          | undefined)
+      : undefined;
+  const hasAnyAdmin =
+    (db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").get() as { c: number }).c > 0;
+
+  const initialRole: 'admin' | 'user' =
+    existingUser?.role === 'admin' ||
+    legacyUser?.role === 'admin' ||
+    isConfiguredAdminEmail(baUser?.email) ||
+    !hasAnyAdmin
+      ? 'admin'
+      : 'user';
+
   // Ensure legacy users(sub) row exists for FOREIGN KEY constraints
   db.prepare(
-    `INSERT INTO users (sub, email, display_name, photo_url)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO users (sub, email, display_name, photo_url, role)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(sub) DO UPDATE SET
        email        = COALESCE(excluded.email, users.email),
        display_name = COALESCE(excluded.display_name, users.display_name),
        photo_url    = COALESCE(excluded.photo_url, users.photo_url),
+       role         = CASE WHEN users.role = 'admin' OR excluded.role = 'admin' THEN 'admin' ELSE users.role END,
        updated_at   = unixepoch()`,
   ).run(
     userId,
     baUser?.email ?? null,
     baUser?.name ?? null,
     baUser?.image ?? null,
+    initialRole,
   );
 
   // If a legacy user existed under googleAccountId !== userId, migrate all domain rows atomically
@@ -269,12 +303,19 @@ export async function requireAuth(
       });
     }
 
+    const userRow = db
+      .prepare('SELECT role FROM users WHERE sub = ? LIMIT 1')
+      .get(session.user.id) as { role?: string } | undefined;
+    const role: 'admin' | 'user' =
+      userRow?.role === 'admin' || isConfiguredAdminEmail(session.user.email) ? 'admin' : 'user';
+
     req.user = {
       id: session.user.id,
       sub: session.user.id,
       email: session.user.email,
       name: session.user.name,
       picture: session.user.image ?? undefined,
+      role,
     };
 
     return next();
@@ -287,6 +328,26 @@ export async function requireAuth(
       code: 'AUTH_REQUIRED',
     });
   }
+}
+
+export function requireAdmin(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  if (!req.user) {
+    return res.status(401).json({
+      error: 'Não autenticado. Faça login para acessar a galeria.',
+      code: 'AUTH_REQUIRED',
+    });
+  }
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({
+      error: 'Acesso restrito a administradores.',
+      code: 'ADMIN_REQUIRED',
+    });
+  }
+  return next();
 }
 
 export const authedMiddleware = [requireAuth, userRateLimit];

@@ -22,6 +22,9 @@ export interface CatalogQueryParams {
   format?: string;
   folderId?: string;
   tag?: string | null;
+  category?: string;
+  color?: string;
+  language?: string;
   favorites?: boolean;
   sort?: string;
   groupBy?: 'none' | 'theme' | 'folder' | 'resolution';
@@ -51,6 +54,7 @@ export interface CatalogQueryResponse {
     filteredBytes: number;
     filteredSizeFormatted: string;
     favoritesCount: number;
+    corruptedCount?: number;
     lastSyncTime: number | null;
     rootFolder: DriveFolder | null;
   };
@@ -58,6 +62,9 @@ export interface CatalogQueryResponse {
     formats: Record<string, number>;
     folders: DriveFolder[];
     topTags: VideoTag[];
+    categories?: Array<{ category: string; count: number }>;
+    colors?: Array<{ color: string; count: number }>;
+    languages?: Array<{ language: string; count: number }>;
   };
   catalogVersion?: number;
 }
@@ -272,6 +279,9 @@ export const api = {
     if (params.format && params.format !== 'all') qs.set('format', params.format);
     if (params.folderId && params.folderId !== 'all') qs.set('folderId', params.folderId);
     if (params.tag) qs.set('tag', params.tag);
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.color && params.color !== 'all') qs.set('color', params.color);
+    if (params.language && params.language !== 'all') qs.set('language', params.language);
     if (params.favorites) qs.set('favorites', '1');
     if (params.sort) qs.set('sort', params.sort);
     if (params.groupBy && params.groupBy !== 'none') qs.set('groupBy', params.groupBy);

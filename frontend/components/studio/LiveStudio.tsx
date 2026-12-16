@@ -598,7 +598,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
 
           {liveChannel && (
             <a
-              href={`/live/${liveChannel}`}
+              href={obsLink}
               target="_blank"
               rel="noopener noreferrer"
               title="Visualizar transmissão"

@@ -135,6 +135,28 @@ class EventBus {
     }
   }
 
+  closeLiveChannel(channel: string): number {
+    const set = this.liveClients.get(channel);
+    if (!set || set.size === 0) {
+      this.liveClients.delete(channel);
+      return 0;
+    }
+
+    const closed = set.size;
+    this.liveClients.delete(channel);
+    const frame = `event: live:revoked\ndata: ${JSON.stringify({ channel, revoked: true })}\n\n`;
+    for (const client of set) {
+      try {
+        client.res.write(frame);
+      } catch {}
+      try {
+        client.res.end();
+      } catch {}
+    }
+    set.clear();
+    return closed;
+  }
+
   getStats() {
     let userConnections = 0;
     for (const set of this.userClients.values()) userConnections += set.size;

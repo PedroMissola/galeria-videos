@@ -413,6 +413,15 @@ export default function App() {
               onSelectTag={(tag) => updateFilters({ tag })}
               selectedFolderId={filters.folderId}
               selectedFolderName={selectedFolderName}
+              selectedCategory={filters.category}
+              onSelectCategory={(category) => updateFilters({ category })}
+              availableCategories={facets?.categories ?? []}
+              selectedColor={filters.color}
+              onSelectColor={(color) => updateFilters({ color })}
+              availableColors={facets?.colors ?? []}
+              selectedLanguage={filters.language}
+              onSelectLanguage={(language) => updateFilters({ language })}
+              availableLanguages={facets?.languages ?? []}
               onResetFilters={resetAllFilters}
               groupBy={filters.groupBy}
               onGroupByChange={(groupBy: GroupByOption) => updateFilters({ groupBy })}

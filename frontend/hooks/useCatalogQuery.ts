@@ -10,6 +10,9 @@ export interface CatalogFilterState {
   format: ResolutionCategory;
   folderId: string;
   tag: string | null;
+  category: string;
+  color: string;
+  language: string;
   favorites: boolean;
   sort: SortOption;
   groupBy: GroupByOption;
@@ -25,6 +28,9 @@ function readStateFromUrl(): CatalogFilterState {
       format: 'all',
       folderId: 'all',
       tag: null,
+      category: 'all',
+      color: 'all',
+      language: 'all',
       favorites: false,
       sort: 'upload-newest',
       groupBy: 'none',
@@ -52,6 +58,9 @@ function readStateFromUrl(): CatalogFilterState {
     format: (sp.get('format') || 'all') as ResolutionCategory,
     folderId: sp.get('folder') || 'all',
     tag: sp.get('tag') || null,
+    category: sp.get('cat') || 'all',
+    color: sp.get('color') || 'all',
+    language: sp.get('lang') || 'all',
     favorites: sp.get('fav') === '1' || sp.get('fav') === 'true',
     sort: (sp.get('sort') || 'upload-newest') as SortOption,
     groupBy,
@@ -68,6 +77,9 @@ function writeStateToUrl(state: CatalogFilterState) {
   if (state.format !== 'all') sp.set('format', state.format);
   if (state.folderId !== 'all') sp.set('folder', state.folderId);
   if (state.tag) sp.set('tag', state.tag);
+  if (state.category !== 'all') sp.set('cat', state.category);
+  if (state.color !== 'all') sp.set('color', state.color);
+  if (state.language !== 'all') sp.set('lang', state.language);
   if (state.favorites) sp.set('fav', '1');
   if (state.sort !== 'upload-newest') sp.set('sort', state.sort);
   if (state.groupBy !== 'none') sp.set('group', state.groupBy);
@@ -126,6 +138,9 @@ export function useCatalogQuery(userId: string | null) {
             format: filters.format,
             folderId: filters.folderId,
             tag: filters.tag,
+            category: filters.category,
+            color: filters.color,
+            language: filters.language,
             favorites: filters.favorites,
             sort: filters.sort,
             groupBy: filters.groupBy,
@@ -162,6 +177,9 @@ export function useCatalogQuery(userId: string | null) {
     filters.format,
     filters.folderId,
     filters.tag,
+    filters.category,
+    filters.color,
+    filters.language,
     filters.favorites,
     filters.sort,
     filters.groupBy,
@@ -188,6 +206,9 @@ export function useCatalogQuery(userId: string | null) {
       format: 'all',
       folderId: 'all',
       tag: null,
+      category: 'all',
+      color: 'all',
+      language: 'all',
       favorites: false,
       groupBy: 'none',
       page: 1,

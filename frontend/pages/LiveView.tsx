@@ -133,7 +133,12 @@ export function LiveView() {
 
     if (state.videoId && state.videoId !== lastVideoIdRef.current && state.mediaUrl) {
       lastVideoIdRef.current = state.videoId;
-      v.src = `${state.mediaUrl}?v=${state.videoId}`;
+      const mediaUrlObj = new URL(state.mediaUrl, window.location.origin);
+      mediaUrlObj.searchParams.set('v', state.videoId);
+      v.src =
+        mediaUrlObj.origin === window.location.origin
+          ? `${mediaUrlObj.pathname}${mediaUrlObj.search}`
+          : mediaUrlObj.toString();
       v.load();
       if (state.isPlaying) {
         v.play().catch(() => {

@@ -22,6 +22,7 @@ import liveRouter from './routes/live.js';
 import pipelineRouter from './routes/pipeline.js';
 import eventsRouter from './routes/events.js';
 import jobsRouter from './routes/jobs.js';
+import mlCatalogRouter from './routes/mlCatalog.js';
 import { resourceGuard } from './runtime/resourceGuard.js';
 
 const app = express();
@@ -87,6 +88,7 @@ app.use('/api/live', liveRouter);
 app.use('/api/pipeline', pipelineRouter);
 app.use('/api/events', eventsRouter);
 app.use('/api/jobs', jobsRouter);
+app.use('/api/ml-catalog', mlCatalogRouter);
 
 // Serve built Vite frontend in production
 app.use(express.static(FRONTEND_DIST_DIR));

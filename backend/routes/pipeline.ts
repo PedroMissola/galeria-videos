@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../database/db.js';
-import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
+import { authedMiddleware, requireAdmin, type AuthedRequest } from '../auth/auth.js';
 import {
   classifyVideoMetadata,
 } from '../services/videoClassifier.js';
@@ -186,20 +186,38 @@ router.post('/analyze', (req: AuthedRequest, res) => {
 
 /**
  * GET /api/pipeline/scheduler
- * Retorna o status do agendador noturno (próxima execução 00:00, tempo restante, histórico)
+ * Retorna o status do agendador noturno (próxima execução 00:00, tempo restante, histórico) (admin only)
  */
-router.get('/scheduler', (_req: AuthedRequest, res) => {
+router.get('/scheduler', requireAdmin, (_req: AuthedRequest, res) => {
   const status = getPipelineSchedulerStatus();
   res.json(status);
 });
 
 /**
  * POST /api/pipeline/scheduler/run-now
- * Dispara uma execução manual do aprimoramento imediatamente sem precisar de terminal
+ * Dispara uma execução manual do aprimoramento imediatamente sem precisar de terminal (admin only)
  */
-router.post('/scheduler/run-now', async (req: AuthedRequest, res) => {
+router.post('/scheduler/run-now', requireAdmin, async (req: AuthedRequest, res) => {
+  if (
+    req.body !== undefined &&
+    (typeof req.body !== 'object' || req.body === null || Array.isArray(req.body))
+  ) {
+    return res.status(400).json({ error: 'Payload inválido: esperado objeto JSON.' });
+  }
+  const raw = (req.body ?? {}) as Record<string, unknown>;
+  const keys = Object.keys(raw);
+  for (const k of keys) {
+    if (k !== 'scope') {
+      return res.status(400).json({ error: `Parâmetro não permitido: ${k}` });
+    }
+  }
+  if (raw.scope !== undefined && raw.scope !== 'self' && raw.scope !== 'all') {
+    return res.status(400).json({ error: 'Parâmetro scope inválido.' });
+  }
+
   try {
-    const result = await triggerManualPipelineEnhancement(req.user!.id);
+    const targetUserId = raw.scope === 'all' ? undefined : req.user!.id;
+    const result = await triggerManualPipelineEnhancement(targetUserId);
     res.status(202).json({
       ok: true,
       queued: true,

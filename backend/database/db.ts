@@ -333,6 +333,25 @@ export function migrate() {
     logger.warn('Failed to verify subfolders seen_scan_id column:', { err: String(err) });
   }
 
+  // Ensure role column exists on users and bootstrap initial admin if none exists
+  try {
+    const userCols = db.pragma('table_info(users)') as Array<{ name: string }>;
+    if (!userCols.some((c) => c.name === 'role')) {
+      db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';");
+    }
+    const adminCount = (
+      db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").get() as { c: number }
+    ).c;
+    if (adminCount === 0) {
+      db.prepare(
+        `UPDATE users SET role = 'admin'
+         WHERE sub = (SELECT sub FROM users ORDER BY created_at ASC, rowid ASC LIMIT 1)`,
+      ).run();
+    }
+  } catch (err) {
+    logger.warn('Failed to verify users role column:', { err: String(err) });
+  }
+
   // Idempotent backfill of canonical taxonomy & semantic columns for existing videos
   try {
     const pending = db

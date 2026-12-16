@@ -9,6 +9,15 @@ import {
   runIntegrityAudit,
 } from '../database/enterpriseSchema.js';
 import { ioCoordinator } from '../database/ioCoordinator.js';
+import { ML_MODEL_PATH, type PersistedMlModel } from '../ml/catalogStore.js';
+import { predictFamilyFromModel } from '../ml/layerA_clustering.js';
+import {
+  bootstrapFunctionalCategory,
+  detectLanguage,
+  extractColorsAndModifiers,
+  OnlineSGDClassifier,
+} from '../ml/layerB_classifier.js';
+import { detectNameFormatMismatch, normalizeVideoName } from '../ml/preprocess.js';
 import { DATA_DIR } from '../config/paths.js';
 import { logger } from '../utils/logger.js';
 import { getDriveAuthStatus } from '../services/driveAuth.js';
@@ -26,7 +35,7 @@ export type BackgroundJobType =
   | 'db-maintenance'
   | 'db-integrity';
 
-export const CURRENT_CLASSIFIER_VERSION = 2;
+export const CURRENT_CLASSIFIER_VERSION = 3;
 
 const POOL_LIMITS: Record<WorkerPoolName, number> = {
   io: 2,
@@ -318,9 +327,16 @@ class JobOrchestrator {
     if (!resourceGuard.canDispatch('db', 'low').allowed) return;
 
     const walMB = resourceGuard.getWalSizeMB();
-    const lastMaint = (
-      db.prepare('SELECT MAX(last_maintenance_at) AS t FROM catalog_meta').get() as { t: number | null }
-    ).t;
+    const lastMaintRow = db
+      .prepare(
+        `SELECT MAX(t) AS t FROM (
+           SELECT MAX(created_at) AS t FROM db_audit_log WHERE event_type = 'maintenance'
+           UNION ALL
+           SELECT MAX(last_maintenance_at) AS t FROM catalog_meta
+         )`,
+      )
+      .get() as { t: number | null } | undefined;
+    const lastMaint = lastMaintRow?.t ?? null;
     const nowSec = Math.floor(Date.now() / 1000);
     const stale = !lastMaint || nowSec - lastMaint >= DB_MAINTENANCE_INTERVAL_SEC;
 
@@ -577,7 +593,13 @@ class JobOrchestrator {
 
         const SQL_UP_VIDEO = `UPDATE videos SET
              format_key = ?, formato_resolucao = ?, aspect_ratio_key = ?, resolution_key = ?,
-             nome_principal = ?, tags_extraidas = ?, categoria_agrupamento = ?, extensao = ?
+             resolution_label = ?, aspect_ratio_label = ?,
+             is_ultrawide = ?, is_4k = ?, is_1440p = ?, is_1080p = ?, is_720p = ?,
+             is_vertical = ?, is_square = ?, is_4_3 = ?,
+             nome_principal = ?, tags_extraidas = ?, categoria_agrupamento = ?, extensao = ?,
+             clean_name = ?, theme_stem = ?, ml_family = ?, ml_subfamily = ?,
+             functional_category = ?, colors_json = ?, modifiers_json = ?, language = ?,
+             media_status = ?, name_format_mismatch = ?
            WHERE user_id = ? AND id = ?`;
 
         const SQL_UP_META = `INSERT INTO video_pipeline_metadata (
@@ -598,6 +620,15 @@ class JobOrchestrator {
              is_regex_valid        = excluded.is_regex_valid,
              processed_at          = unixepoch()`;
 
+        let mlModel: PersistedMlModel | null = null;
+        let sgdClf: OnlineSGDClassifier | null = null;
+        try {
+          if (fs.existsSync(ML_MODEL_PATH)) {
+            mlModel = JSON.parse(fs.readFileSync(ML_MODEL_PATH, 'utf8')) as PersistedMlModel;
+            sgdClf = OnlineSGDClassifier.fromJSON(mlModel.layerB_sgd);
+          }
+        } catch {}
+
         for (let i = 0; i < rows.length; i += CHUNK) {
           if (signal.aborted) throw new Error('AbortError');
           const slice = rows.slice(i, i + CHUNK);
@@ -611,16 +642,74 @@ class JobOrchestrator {
               const updVideo = stmt(SQL_UP_VIDEO);
               const updMeta = stmt(SQL_UP_META);
               for (const item of writeSlice) {
-                const tagsJson = JSON.stringify(item.meta.tagsExtraidas);
+                const { clean_name, theme_stem } = normalizeVideoName(item.meta.nomeArquivo);
+                const fam = mlModel
+                  ? predictFamilyFromModel(theme_stem, mlModel.layerA)
+                  : { family: item.meta.categoriaAgrupamento, subfamily: 'Principal' };
+                const funcCat = sgdClf
+                  ? sgdClf.predict(`${clean_name} ${theme_stem}`).label
+                  : bootstrapFunctionalCategory(item.meta.nomeArquivo, clean_name);
+                const { colors, modifiers } = extractColorsAndModifiers(clean_name);
+                const lang = detectLanguage(item.meta.nomeArquivo, clean_name);
+                const isCorrupted = item.specs.isCorrupted || item.specs.width <= 0 || item.specs.height <= 0;
+                const realFormatLabel =
+                  item.specs.formatKey === 'TRIPLE_ULTRAWIDE'
+                    ? 'Triple Ultrawide'
+                    : item.specs.formatKey === 'SUPER_ULTRAWIDE'
+                      ? 'Super Ultrawide'
+                      : item.specs.formatKey === 'ULTRAWIDE'
+                        ? 'Ultrawide'
+                        : 'Normal 16:9';
+                const mismatch = isCorrupted
+                  ? { diverged: false }
+                  : detectNameFormatMismatch(
+                      item.meta.nomeArquivo,
+                      realFormatLabel,
+                      item.specs.resolutionKey === '4K' ? '4K' : '1080p',
+                      item.specs.width,
+                      item.specs.height,
+                    );
+
+                const enrichedTags = Array.from(
+                  new Set([
+                    ...item.meta.tagsExtraidas,
+                    ...colors,
+                    ...modifiers,
+                    fam.family,
+                    ...(fam.subfamily !== 'Principal' ? [fam.subfamily] : []),
+                  ]),
+                );
+                const tagsJson = JSON.stringify(enrichedTags);
+
                 updVideo.run(
                   item.specs.formatKey,
                   item.specs.formatKey,
                   item.specs.aspectRatioKey,
                   item.specs.resolutionKey,
-                  item.meta.nomePrincipal,
+                  item.specs.resolutionLabel,
+                  item.specs.aspectRatioLabel,
+                  item.specs.isUltrawide ? 1 : 0,
+                  item.specs.is4K ? 1 : 0,
+                  item.specs.is1440p ? 1 : 0,
+                  item.specs.is1080p ? 1 : 0,
+                  item.specs.is720p ? 1 : 0,
+                  item.specs.isVertical ? 1 : 0,
+                  item.specs.isSquare ? 1 : 0,
+                  item.specs.is4_3 ? 1 : 0,
+                  fam.family || item.meta.nomePrincipal,
                   tagsJson,
-                  item.meta.categoriaAgrupamento,
+                  funcCat,
                   item.meta.extensao,
+                  clean_name,
+                  theme_stem,
+                  fam.family,
+                  fam.subfamily,
+                  funcCat,
+                  JSON.stringify(colors),
+                  JSON.stringify(modifiers),
+                  lang,
+                  isCorrupted ? 'corrupted' : 'valid',
+                  mismatch.diverged ? 1 : 0,
                   job.user_id,
                   item.id,
                 );
@@ -628,11 +717,11 @@ class JobOrchestrator {
                   job.user_id,
                   item.id,
                   item.meta.nomeArquivo,
-                  item.meta.nomePrincipal,
+                  fam.family || item.meta.nomePrincipal,
                   item.specs.formatKey,
                   tagsJson,
                   JSON.stringify(item.meta.tagsClassificadas),
-                  item.meta.categoriaAgrupamento,
+                  funcCat,
                   item.meta.extensao,
                   item.meta.prefixo,
                   item.meta.sufixo,
@@ -704,20 +793,9 @@ class JobOrchestrator {
               ? 'RESTART'
               : 'TRUNCATE';
 
-        const maintResult = await ioCoordinator.enqueueWrite(
+        const maintTxResult = await ioCoordinator.enqueueWrite(
           'job:db-maintenance',
           (writer) => {
-            writer.pragma(`wal_checkpoint(${mode})`);
-
-            const freelistCount = Number(
-              writer.pragma('freelist_count', { simple: true }) || 0,
-            );
-            let vacuumed = false;
-            if (freelistCount > 32) {
-              writer.pragma('incremental_vacuum(128)');
-              vacuumed = true;
-            }
-
             writer.pragma('optimize');
 
             const lastAnalyze = writer
@@ -760,10 +838,31 @@ class JobOrchestrator {
               )
               .run();
 
-            return { freelistCount, vacuumed, analyzed, purgedJobs, purgedRuns };
+            return { analyzed, purgedJobs, purgedRuns };
           },
           { priority: 'low' },
         );
+
+        await ioCoordinator.drain(2000);
+
+        let freelistCount = 0;
+        let vacuumed = false;
+        if (!db.inTransaction) {
+          freelistCount = Number(db.pragma('freelist_count', { simple: true }) || 0);
+          if (freelistCount > 32 && !db.inTransaction) {
+            db.pragma('incremental_vacuum(128)');
+            vacuumed = true;
+          }
+          if (!db.inTransaction) {
+            db.pragma(`wal_checkpoint(${mode})`);
+          }
+        }
+
+        const maintResult = {
+          freelistCount,
+          vacuumed,
+          ...maintTxResult,
+        };
 
         const prunedThumbs = await pruneThumbCache();
 

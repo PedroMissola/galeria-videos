@@ -179,10 +179,27 @@ export function reconcileCatalogCounters(database: Database.Database): {
 }
 
 export function applyEnterpriseSchema(database: Database.Database): void {
-  // 1. Add dup_signature column on videos if missing and backfill idempotently
+  // 1. Add dup_signature and ML 3-layer columns on videos if missing
   const videoCols = database.pragma('table_info(videos)') as Array<{ name: string }>;
-  if (!videoCols.some((c) => c.name === 'dup_signature')) {
-    database.exec('ALTER TABLE videos ADD COLUMN dup_signature TEXT;');
+  const existingCols = new Set(videoCols.map((c) => c.name));
+  const mlColumns: Array<[string, string]> = [
+    ['dup_signature', 'TEXT'],
+    ['clean_name', 'TEXT'],
+    ['theme_stem', 'TEXT'],
+    ['ml_family', 'TEXT'],
+    ['ml_subfamily', 'TEXT'],
+    ['functional_category', 'TEXT'],
+    ['colors_json', 'TEXT'],
+    ['modifiers_json', 'TEXT'],
+    ['language', 'TEXT'],
+    ['media_status', "TEXT NOT NULL DEFAULT 'valid'"],
+    ['name_format_mismatch', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+
+  for (const [col, def] of mlColumns) {
+    if (!existingCols.has(col)) {
+      database.exec(`ALTER TABLE videos ADD COLUMN ${col} ${def};`);
+    }
   }
 
   database.exec(`
@@ -232,6 +249,10 @@ export function applyEnterpriseSchema(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_videos_user_duration ON videos(user_id, duration_seconds DESC);
     CREATE INDEX IF NOT EXISTS idx_videos_user_name_nocase ON videos(user_id, name COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_videos_user_created_day ON videos(user_id, SUBSTR(created_time, 1, 10));
+    CREATE INDEX IF NOT EXISTS idx_videos_user_status ON videos(user_id, media_status);
+    CREATE INDEX IF NOT EXISTS idx_videos_user_family ON videos(user_id, ml_family, ml_subfamily);
+    CREATE INDEX IF NOT EXISTS idx_videos_user_func_cat ON videos(user_id, functional_category);
+    CREATE INDEX IF NOT EXISTS idx_videos_user_lang ON videos(user_id, language);
     CREATE INDEX IF NOT EXISTS idx_bg_jobs_type_status ON background_jobs(type, status, finished_at DESC);
   `);
 
@@ -427,6 +448,7 @@ export function applyEnterpriseSchema(database: Database.Database): void {
       COALESCE(SUM(size_bytes), 0) AS total_bytes,
       COALESCE(SUM(duration_seconds), 0) AS total_seconds
     FROM videos
+    WHERE COALESCE(media_status, 'valid') != 'corrupted'
     GROUP BY user_id, COALESCE(format_key, formato_resolucao, '1080P');
 
     DROP VIEW IF EXISTS v_user_duplicates;
@@ -459,12 +481,14 @@ export function applyEnterpriseSchema(database: Database.Database): void {
     CREATE VIEW v_user_top_themes AS
     SELECT
       user_id,
-      nome_principal AS theme,
+      COALESCE(NULLIF(ml_family, ''), nome_principal) AS theme,
       COUNT(*) AS video_count,
       COALESCE(SUM(size_bytes), 0) AS total_bytes
     FROM videos
-    WHERE nome_principal IS NOT NULL AND nome_principal != ''
-    GROUP BY user_id, nome_principal;
+    WHERE COALESCE(media_status, 'valid') != 'corrupted'
+      AND COALESCE(NULLIF(ml_family, ''), nome_principal) IS NOT NULL
+      AND COALESCE(NULLIF(ml_family, ''), nome_principal) != ''
+    GROUP BY user_id, COALESCE(NULLIF(ml_family, ''), nome_principal);
 
     DROP VIEW IF EXISTS v_jobs_health;
     CREATE VIEW v_jobs_health AS

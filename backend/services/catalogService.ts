@@ -1,5 +1,7 @@
 import { ioCoordinator } from '../database/ioCoordinator.js';
 import { formatBytes, mapVideo } from '../database/mappers.js';
+import { BILINGUAL_SYNONYMS } from '../ml/layerC_search.js';
+import { stripDiacritics } from '../ml/preprocess.js';
 import { CANONICAL_FORMAT_LABELS, normalizeFormatFilter, type FormatKey } from './taxonomy.js';
 import type { DriveVideo } from '../types/index.js';
 
@@ -11,6 +13,12 @@ export interface CatalogQueryParams {
   aspectRatio?: string;
   folderId?: string;
   tag?: string;
+  category?: string;
+  family?: string;
+  subfamily?: string;
+  color?: string;
+  language?: string;
+  status?: 'valid' | 'corrupted' | 'all';
   favorites?: boolean;
   sort?: string;
   groupBy?: GroupByOption;
@@ -32,7 +40,7 @@ export interface CatalogGroup {
 }
 
 export function buildFtsQuery(raw: string): string | null {
-  const cleaned = raw
+  const cleaned = stripDiacritics(raw)
     .trim()
     .replace(/["'()*^:{}[\]\\/+-]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -42,12 +50,28 @@ export function buildFtsQuery(raw: string): string | null {
 
   const terms = cleaned
     .split(' ')
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0 && !['AND', 'OR', 'NOT', 'NEAR'].includes(t.toUpperCase()));
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length > 0 && !['and', 'or', 'not', 'near'].includes(t));
 
   if (terms.length === 0) return null;
 
-  return terms.map((t) => `"${t}"*`).join(' AND ');
+  return terms
+    .map((t) => {
+      const syns = BILINGUAL_SYNONYMS[t];
+      if (!syns || syns.length === 0) return `"${t}"*`;
+      const expanded = Array.from(
+        new Set([
+          t,
+          ...syns
+            .flatMap((s) => s.split(/[\s-]+/))
+            .map((s) => stripDiacritics(s).toLowerCase().replace(/[^a-z0-9]/g, ''))
+            .filter((s) => s.length >= 2),
+        ]),
+      );
+      if (expanded.length === 1) return `"${expanded[0]}"*`;
+      return `(${expanded.map((e) => `"${e}"*`).join(' OR ')})`;
+    })
+    .join(' AND ');
 }
 
 interface WhereClauseResult {
@@ -65,6 +89,12 @@ function buildWhereClause(
     aspectRatio?: string;
     folderId?: string;
     tag?: string;
+    category?: string;
+    family?: string;
+    subfamily?: string;
+    color?: string;
+    language?: string;
+    status?: 'valid' | 'corrupted' | 'all';
     favorites?: boolean;
   },
 ): WhereClauseResult {
@@ -75,6 +105,12 @@ function buildWhereClause(
 
   const conditions: string[] = ['v.user_id = ?'];
   const params: any[] = [userId];
+
+  const statusFilter = opts.status ?? 'valid';
+  if (statusFilter !== 'all') {
+    conditions.push("COALESCE(v.media_status, 'valid') = ?");
+    params.push(statusFilter);
+  }
 
   if (ftsQuery) {
     conditions.push('videos_fts MATCH ?');
@@ -101,9 +137,34 @@ function buildWhereClause(
     const tagTrim = opts.tag.trim();
     const tagLike = `%${tagTrim}%`;
     conditions.push(
-      '(LOWER(v.categoria_agrupamento) = LOWER(?) OR LOWER(v.nome_principal) = LOWER(?) OR LOWER(v.tags_extraidas) LIKE LOWER(?))',
+      '(LOWER(COALESCE(v.ml_family, \'\')) = LOWER(?) OR LOWER(COALESCE(v.categoria_agrupamento, \'\')) = LOWER(?) OR LOWER(COALESCE(v.nome_principal, \'\')) = LOWER(?) OR LOWER(COALESCE(v.tags_extraidas, \'\')) LIKE LOWER(?))',
     );
-    params.push(tagTrim, tagTrim, tagLike);
+    params.push(tagTrim, tagTrim, tagTrim, tagLike);
+  }
+
+  if (opts.category && opts.category !== 'all') {
+    conditions.push('v.functional_category = ?');
+    params.push(opts.category);
+  }
+
+  if (opts.family && opts.family !== 'all') {
+    conditions.push('v.ml_family = ?');
+    params.push(opts.family);
+  }
+
+  if (opts.subfamily && opts.subfamily !== 'all') {
+    conditions.push('v.ml_subfamily = ?');
+    params.push(opts.subfamily);
+  }
+
+  if (opts.color && opts.color !== 'all') {
+    conditions.push("LOWER(COALESCE(v.colors_json, '')) LIKE LOWER(?)");
+    params.push(`%${opts.color.trim()}%`);
+  }
+
+  if (opts.language && opts.language !== 'all') {
+    conditions.push('v.language = ?');
+    params.push(opts.language);
   }
 
   if (opts.favorites) {
@@ -169,6 +230,12 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       (!input.aspectRatio || input.aspectRatio === 'all') &&
       (!input.folderId || input.folderId === 'all') &&
       !input.tag?.trim() &&
+      (!input.category || input.category === 'all') &&
+      (!input.family || input.family === 'all') &&
+      (!input.subfamily || input.subfamily === 'all') &&
+      (!input.color || input.color === 'all') &&
+      (!input.language || input.language === 'all') &&
+      (!input.status || input.status === 'valid') &&
       !input.favorites;
 
     // 1. O(1) Summary from materialized user_catalog_stats + root folder
@@ -192,13 +259,20 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       'SELECT id, name, parent_id, path FROM root_folders WHERE user_id = ? LIMIT 1',
     ).get(userId) as { id: string; name: string; parent_id?: string | null; path: string } | undefined;
 
-    const filteredTotals = hasNoFilters
-      ? { total: catalogTotals.total, bytes: catalogTotals.bytes }
-      : (stmt(
-          `SELECT COUNT(*) AS total, COALESCE(SUM(v.size_bytes), 0) AS bytes
-           ${baseFilter.fromSql}
-           WHERE ${baseFilter.whereSql}`,
-        ).get(...baseFilter.params) as { total: number; bytes: number });
+    const corruptedCount = (
+      stmt(
+        "SELECT COUNT(*) AS c FROM videos WHERE user_id = ? AND media_status = 'corrupted'",
+      ).get(userId) as { c: number }
+    ).c;
+
+    const filteredTotals =
+      hasNoFilters && corruptedCount === 0
+        ? { total: catalogTotals.total, bytes: catalogTotals.bytes }
+        : (stmt(
+            `SELECT COUNT(*) AS total, COALESCE(SUM(v.size_bytes), 0) AS bytes
+             ${baseFilter.fromSql}
+             WHERE ${baseFilter.whereSql}`,
+          ).get(...baseFilter.params) as { total: number; bytes: number });
 
     // 2. Dynamic contextualized facets
     const formatRows =
@@ -305,6 +379,50 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
             ).all(...tagFacetWhere.params) as Array<{ tag: string; count: number }>;
           })();
 
+    // Functional category, language & color facets (contextualized)
+    const catFacetWhere = buildWhereClause(userId, { ...input, category: 'all' });
+    const categoryRows = stmt(
+      `SELECT v.functional_category AS category, COUNT(*) AS count
+       ${catFacetWhere.fromSql}
+       WHERE ${catFacetWhere.whereSql} AND v.functional_category IS NOT NULL
+       GROUP BY v.functional_category
+       ORDER BY count DESC`,
+    ).all(...catFacetWhere.params) as Array<{ category: string; count: number }>;
+
+    const langFacetWhere = buildWhereClause(userId, { ...input, language: 'all' });
+    const languageRows = stmt(
+      `SELECT v.language AS language, COUNT(*) AS count
+       ${langFacetWhere.fromSql}
+       WHERE ${langFacetWhere.whereSql} AND v.language IS NOT NULL
+       GROUP BY v.language
+       ORDER BY count DESC`,
+    ).all(...langFacetWhere.params) as Array<{ language: string; count: number }>;
+
+    const colorFacetWhere = buildWhereClause(userId, { ...input, color: 'all' });
+    const colorJsonRows = stmt(
+      `SELECT v.colors_json
+       ${colorFacetWhere.fromSql}
+       WHERE ${colorFacetWhere.whereSql} AND v.colors_json IS NOT NULL AND v.colors_json != '[]'`,
+    ).all(...colorFacetWhere.params) as Array<{ colors_json: string }>;
+
+    const colorCountsMap = new Map<string, number>();
+    for (const cr of colorJsonRows) {
+      try {
+        const arr = JSON.parse(cr.colors_json);
+        if (Array.isArray(arr)) {
+          for (const c of arr) {
+            if (typeof c === 'string' && c) {
+              colorCountsMap.set(c, (colorCountsMap.get(c) || 0) + 1);
+            }
+          }
+        }
+      } catch {}
+    }
+    const topColors = Array.from(colorCountsMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 20)
+      .map(([color, count]) => ({ color, count }));
+
     const summary = {
       totalCatalogVideos: catalogTotals.total,
       totalCatalogBytes: catalogTotals.bytes,
@@ -313,6 +431,7 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       filteredBytes: filteredTotals.bytes,
       filteredSizeFormatted: formatBytes(filteredTotals.bytes),
       favoritesCount,
+      corruptedCount,
       lastSyncTime: catalogTotals.last_sync ? catalogTotals.last_sync * 1000 : null,
       rootFolder: rootFolderRow
         ? {
@@ -328,6 +447,9 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       formats: formatCounts,
       folders: foldersFacet,
       topTags: topTagRows,
+      categories: categoryRows,
+      colors: topColors,
+      languages: languageRows,
     };
 
     // 3A. Standard Grid Mode (server-side pagination)
@@ -366,7 +488,8 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
     }
 
     // 3B. Grouped Mode (paginated groups on server, with preview slice per group)
-    let groupKeyExpr = "COALESCE(NULLIF(v.categoria_agrupamento, ''), COALESCE(v.nome_principal, 'Outros'))";
+    let groupKeyExpr =
+      "COALESCE(NULLIF(v.ml_family, ''), COALESCE(NULLIF(v.categoria_agrupamento, ''), COALESCE(v.nome_principal, 'Outros')))";
     let filterType: 'tag' | 'folder' | 'format' = 'tag';
 
     if (groupBy === 'folder') {

@@ -1,6 +1,6 @@
-export type AspectRatioKey = '16:9' | '9:16' | '1:1' | '4:3' | '21:9' | '32:9' | '48:9';
+export type AspectRatioKey = '16:9' | '9:16' | '1:1' | '4:3' | '21:9' | '32:9' | '48:9' | 'unknown';
 
-export type ResolutionKey = '4K' | '1440P' | '1080P' | '720P' | 'SD';
+export type ResolutionKey = '4K' | '1440P' | '1080P' | '720P' | 'SD' | 'UNKNOWN';
 
 export type FormatKey =
   | '1080P'
@@ -12,7 +12,8 @@ export type FormatKey =
   | '4:3'
   | 'ULTRAWIDE'
   | 'SUPER_ULTRAWIDE'
-  | 'TRIPLE_ULTRAWIDE';
+  | 'TRIPLE_ULTRAWIDE'
+  | 'CORRUPTED';
 
 export interface ClassifiedSpecs {
   width: number;
@@ -31,6 +32,7 @@ export interface ClassifiedSpecs {
   isVertical: boolean;
   isSquare: boolean;
   is4_3: boolean;
+  isCorrupted: boolean;
 }
 
 export const CANONICAL_FORMAT_LABELS: Record<FormatKey, string> = {
@@ -44,6 +46,7 @@ export const CANONICAL_FORMAT_LABELS: Record<FormatKey, string> = {
   ULTRAWIDE: 'Ultrawide (21:9)',
   SUPER_ULTRAWIDE: 'Super Ultrawide (32:9)',
   TRIPLE_ULTRAWIDE: 'Triple Ultrawide (48:9)',
+  CORRUPTED: 'Corrompido (0×0)',
 };
 
 export function normalizeFormatFilter(raw?: string | null): FormatKey | 'all' {
@@ -63,115 +66,54 @@ export function normalizeFormatFilter(raw?: string | null): FormatKey | 'all' {
     return 'SUPER_ULTRAWIDE';
   }
   if (upper === 'ULTRAWIDE' || upper === '21:9') return 'ULTRAWIDE';
+  if (upper === 'CORRUPTED') return 'CORRUPTED';
 
   return 'all';
 }
 
+/**
+ * Classifies video technical format strictly from real pixel dimensions.
+ * Never overrides real pixels with misleading filename prefixes (e.g. TRIPLE, SUPERWIDE, Vertical).
+ * Missing/zero dimensions (0x0) are quarantined as CORRUPTED.
+ */
 export function classifyVideoSpecs(
-  fileName: string,
+  _fileName: string,
   rawWidth = 0,
   rawHeight = 0,
 ): ClassifiedSpecs {
-  const lower = fileName.toLowerCase();
-  let width = Number(rawWidth) || 0;
-  let height = Number(rawHeight) || 0;
+  const width = Number(rawWidth) || 0;
+  const height = Number(rawHeight) || 0;
 
-  // Deduce dimensions from filename only when metadata is missing
-  if (width === 0 || height === 0) {
-    if (lower.includes('5760x1080') || lower.includes('triple_ultrawide') || lower.includes('triple-ultrawide')) {
-      width = 5760;
-      height = 1080;
-    } else if (lower.includes('5120x1440')) {
-      width = 5120;
-      height = 1440;
-    } else if (lower.includes('3840x1080') || lower.includes('super_ultrawide') || lower.includes('super-ultrawide') || lower.includes('superwide')) {
-      width = 3840;
-      height = 1080;
-    } else if (lower.includes('3440x1440')) {
-      width = 3440;
-      height = 1440;
-    } else if (lower.includes('2560x1080')) {
-      width = 2560;
-      height = 1080;
-    } else if (lower.includes('1080x1920') || /\b9[-_x:]16\b/.test(lower)) {
-      width = 1080;
-      height = 1920;
-    } else if (lower.includes('1080x1080') || /\b1[-_x:]1\b/.test(lower)) {
-      width = 1080;
-      height = 1080;
-    } else if (lower.includes('1440x1080') || /\b4[-_x:]3\b/.test(lower)) {
-      width = 1440;
-      height = 1080;
-    } else if (lower.includes('3840x2160') || /\b4k\b/.test(lower) || lower.includes('2160p') || lower.includes('uhd')) {
-      width = 3840;
-      height = 2160;
-    } else if (lower.includes('2560x1440') || lower.includes('1440p') || lower.includes('qhd')) {
-      width = 2560;
-      height = 1440;
-    } else if (lower.includes('1920x1080') || lower.includes('1080p') || lower.includes('fhd')) {
-      width = 1920;
-      height = 1080;
-    } else if (lower.includes('1280x720') || lower.includes('720p')) {
-      width = 1280;
-      height = 720;
-    }
+  if (width <= 0 || height <= 0) {
+    return {
+      width: 0,
+      height: 0,
+      aspectRatio: 0,
+      aspectRatioKey: 'unknown',
+      aspectRatioLabel: 'Corrompido (0×0)',
+      resolutionKey: 'UNKNOWN',
+      formatKey: 'CORRUPTED',
+      resolutionLabel: 'Corrompido (0×0)',
+      isUltrawide: false,
+      is4K: false,
+      is1440p: false,
+      is1080p: false,
+      is720p: false,
+      isVertical: false,
+      isSquare: false,
+      is4_3: false,
+      isCorrupted: true,
+    };
   }
 
-  const hasDims = width > 0 && height > 0;
-  const aspectRatio = hasDims ? width / height : 1.7777;
+  const aspectRatio = width / height;
 
-  const isTripleByName =
-    lower.includes('triple_ultrawide') ||
-    lower.includes('triple-ultrawide') ||
-    lower.includes('48:9') ||
-    lower.includes('48-9') ||
-    lower.includes('5760x1080');
-
-  const isSuperByName =
-    !isTripleByName &&
-    (lower.includes('super_ultrawide') ||
-      lower.includes('super-ultrawide') ||
-      lower.includes('superwide') ||
-      lower.includes('32:9') ||
-      lower.includes('32-9') ||
-      lower.includes('5120x1440') ||
-      lower.includes('3840x1080'));
-
-  const isUltrawideByName =
-    !isTripleByName &&
-    !isSuperByName &&
-    (lower.includes('ultrawide') ||
-      lower.includes('ultra-wide') ||
-      lower.includes('21:9') ||
-      lower.includes('21-9') ||
-      lower.includes('3440x1440') ||
-      lower.includes('2560x1080'));
-
-  const isVerticalByName =
-    /\b9[-_x:]16\b/.test(lower) ||
-    lower.includes('vertical') ||
-    lower.includes('portrait') ||
-    lower.includes('shorts') ||
-    lower.includes('reels') ||
-    lower.includes('tiktok') ||
-    lower.includes('1080x1920');
-
-  const isSquareByName =
-    /\b1[-_x:]1\b/.test(lower) ||
-    lower.includes('quadrado') ||
-    lower.includes('square') ||
-    lower.includes('1080x1080');
-
-  const is4_3ByName =
-    /\b4[-_x:]3\b/.test(lower) ||
-    lower.includes('1440x1080');
-
-  const isTriple = isTripleByName || (hasDims && aspectRatio >= 4.5);
-  const isSuper = !isTriple && (isSuperByName || (hasDims && aspectRatio >= 3.0));
-  const isUltrawide = isTriple || isSuper || isUltrawideByName || (hasDims && aspectRatio >= 2.05);
-  const isVertical = !isUltrawide && (isVerticalByName || (hasDims && aspectRatio <= 0.85));
-  const isSquare = !isUltrawide && !isVertical && (isSquareByName || (hasDims && Math.abs(aspectRatio - 1.0) <= 0.12));
-  const is4_3 = !isUltrawide && !isVertical && !isSquare && (is4_3ByName || (hasDims && Math.abs(aspectRatio - 1.333) <= 0.12));
+  const isTriple = aspectRatio >= 4.0;
+  const isSuper = !isTriple && aspectRatio >= 3.0;
+  const isUltrawide = isTriple || isSuper || aspectRatio >= 2.1;
+  const isVertical = !isUltrawide && aspectRatio <= 0.75;
+  const isSquare = !isUltrawide && !isVertical && aspectRatio >= 0.9 && aspectRatio <= 1.1;
+  const is4_3 = !isUltrawide && !isVertical && !isSquare && aspectRatio >= 1.25 && aspectRatio <= 1.45;
 
   let aspectRatioKey: AspectRatioKey = '16:9';
   let aspectRatioLabel = '16:9 Widescreen';
@@ -195,44 +137,16 @@ export function classifyVideoSpecs(
     aspectRatioLabel = '4:3 Standard';
   }
 
-  const is4K =
-    !isUltrawide &&
-    !isVertical &&
-    !isSquare &&
-    !is4_3 &&
-    (/\b4k\b/.test(lower) || lower.includes('uhd') || lower.includes('2160p') || (hasDims && (width >= 3600 || height >= 2000)));
+  const is4K = !isUltrawide && !isVertical && !isSquare && !is4_3 && width >= 3840 && height >= 2160;
+  const is1440p = !isUltrawide && !isVertical && !isSquare && !is4_3 && !is4K && height >= 1440;
+  const is720p = !isUltrawide && !isVertical && !isSquare && !is4_3 && !is4K && !is1440p && height >= 720 && height < 1000;
+  const is1080p = !isUltrawide && !isVertical && !isSquare && !is4_3 && !is4K && !is1440p && !is720p && height >= 1000;
 
-  const is1440p =
-    !isUltrawide &&
-    !isVertical &&
-    !isSquare &&
-    !is4_3 &&
-    !is4K &&
-    (lower.includes('1440p') || lower.includes('qhd') || (hasDims && height >= 1350 && height < 2000));
-
-  const is720p =
-    !isUltrawide &&
-    !isVertical &&
-    !isSquare &&
-    !is4_3 &&
-    !is4K &&
-    !is1440p &&
-    (lower.includes('720p') || lower.includes('1280x720') || (hasDims && height >= 680 && height < 1000));
-
-  const is1080p =
-    !isUltrawide &&
-    !isVertical &&
-    !isSquare &&
-    !is4_3 &&
-    !is4K &&
-    !is1440p &&
-    !is720p;
-
-  let resolutionKey: ResolutionKey = '1080P';
-  if (is4K || (hasDims && height >= 2000)) resolutionKey = '4K';
-  else if (is1440p || (hasDims && height >= 1350)) resolutionKey = '1440P';
-  else if (is720p || (hasDims && height >= 680 && height < 1000)) resolutionKey = '720P';
-  else if (hasDims && height < 680) resolutionKey = 'SD';
+  let resolutionKey: ResolutionKey = 'SD';
+  if (width >= 3840 && height >= 2160) resolutionKey = '4K';
+  else if (height >= 1440) resolutionKey = '1440P';
+  else if (height >= 1000) resolutionKey = '1080P';
+  else if (height >= 720) resolutionKey = '720P';
 
   let formatKey: FormatKey = '1080P';
   let resolutionLabel = '1080P Full HD';
@@ -283,5 +197,6 @@ export function classifyVideoSpecs(
     isVertical,
     isSquare,
     is4_3,
+    isCorrupted: false,
   };
 }

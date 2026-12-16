@@ -163,12 +163,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           className="text-xs font-medium text-neutral-200 group-hover:text-white transition-colors truncate"
           title={video.name}
         >
-          {video.name}
+          {video.cleanName || video.name}
         </h3>
 
         <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500">
           <span className="truncate">
-            {video.folderName} · {video.sizeFormatted}
+            {video.mlFamily ? `${video.mlFamily} · ` : `${video.folderName} · `}
+            {video.sizeFormatted}
           </span>
 
           <div className="flex items-center gap-0.5 shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
