@@ -12,16 +12,6 @@ if (!fs.existsSync(DATA_DIR)) {
 
 export const db = new Database(DB_PATH, { timeout: 8000 });
 
-// Configure SQLite to handle transaction locks
-if (typeof (db as any).configure !== 'function') {
-  (db as any).configure = (option: string, value: any) => {
-    if (option === 'busy_timeout') {
-      db.pragma(`busy_timeout = ${Number(value)}`);
-    }
-  };
-}
-(db as any).configure('busy_timeout', 8000);
-
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('synchronous = NORMAL');
@@ -320,7 +310,8 @@ export function migrate() {
       db.exec('ALTER TABLE videos ADD COLUMN seen_scan_id TEXT;');
     }
   } catch (err) {
-    logger.warn('Failed to verify videos pipeline columns:', { err: String(err) });
+    logger.error('Failed to verify videos pipeline columns:', { err: String(err) });
+    throw err;
   }
 
   // Ensure seen_scan_id exists on subfolders
@@ -330,7 +321,8 @@ export function migrate() {
       db.exec('ALTER TABLE subfolders ADD COLUMN seen_scan_id TEXT;');
     }
   } catch (err) {
-    logger.warn('Failed to verify subfolders seen_scan_id column:', { err: String(err) });
+    logger.error('Failed to verify subfolders seen_scan_id column:', { err: String(err) });
+    throw err;
   }
 
   // Ensure role column exists on users and bootstrap initial admin if none exists
@@ -349,7 +341,8 @@ export function migrate() {
       ).run();
     }
   } catch (err) {
-    logger.warn('Failed to verify users role column:', { err: String(err) });
+    logger.error('Failed to verify users role column:', { err: String(err) });
+    throw err;
   }
 
   // Idempotent backfill of canonical taxonomy & semantic columns for existing videos
@@ -488,6 +481,7 @@ export function migrate() {
     }
   } catch (err) {
     logger.error('Failed to initialize FTS5 index:', { err: String(err) });
+    throw err;
   }
 
   // Clear any legacy plaintext OAuth tokens from live_channels
@@ -556,7 +550,8 @@ export function migrate() {
     db.pragma('optimize');
     migrationCompleted = true;
   } catch (err) {
-    logger.warn('Failed to apply orchestrator/index optimizations:', { err: String(err) });
+    logger.error('Failed to apply orchestrator/index optimizations:', { err: String(err) });
+    throw err;
   }
 
   logger.info('Database migrations applied successfully');

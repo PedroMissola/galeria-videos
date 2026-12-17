@@ -46,23 +46,6 @@ import {
   getChangedConfigKeys,
 } from '../../services/studioConfig';
 
-// Polyfill safeguard: strip obsolete powerPreference from WebGPU/WebGL adapter requests
-if (typeof window !== 'undefined') {
-  try {
-    const navAny = navigator as any;
-    if (navAny?.gpu && typeof navAny.gpu.requestAdapter === 'function') {
-      const origGpuAdapter = navAny.gpu.requestAdapter.bind(navAny.gpu);
-      navAny.gpu.requestAdapter = function (options?: any) {
-        if (options && typeof options === 'object' && 'powerPreference' in options) {
-          const { powerPreference, ...safeOptions } = options;
-          return origGpuAdapter(safeOptions).catch(() => null);
-        }
-        return origGpuAdapter(options).catch(() => null);
-      };
-    }
-  } catch {}
-}
-
 interface ErrorBoundaryProps {
   children: React.ReactNode;
 }
@@ -111,6 +94,22 @@ export class PreviewErrorBoundary extends React.Component<ErrorBoundaryProps, Er
   }
 }
 
+export interface LivePlaybackState {
+  channel: string | null;
+  channelKey: string | null;
+  currentIndex: number;
+  isPlaying: boolean;
+  hydrated: boolean;
+}
+
+export const DEFAULT_LIVE_PLAYBACK_STATE: LivePlaybackState = {
+  channel: null,
+  channelKey: null,
+  currentIndex: 0,
+  isPlaying: false,
+  hydrated: false,
+};
+
 interface LiveStudioProps {
   playlist: DriveVideo[];
   onUpdatePlaylist: (newPlaylist: DriveVideo[]) => void;
@@ -120,6 +119,8 @@ interface LiveStudioProps {
   onConnectDrive?: () => Promise<any>;
   onBackToGallery?: () => void;
   onOpenMobileMenu?: () => void;
+  liveState?: LivePlaybackState;
+  onLiveStateChange?: React.Dispatch<React.SetStateAction<LivePlaybackState>>;
 }
 
 export const LiveStudio: React.FC<LiveStudioProps> = ({
@@ -129,14 +130,42 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   driveConnected,
   onConnectDrive,
   onOpenMobileMenu,
+  liveState: controlledLiveState,
+  onLiveStateChange,
 }) => {
-  const [liveChannel, setLiveChannel] = useState<string | null>(null);
-  const [liveChannelKey, setLiveChannelKey] = useState<string | null>(null);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isMuted, setIsMuted] = useState(true);
-  const [volume, setVolume] = useState(1);
-  const [playbackMode, setPlaybackMode] = useState<'loop-single' | 'loop-playlist' | 'sequential'>('loop-single');
+  const [internalLiveState, setInternalLiveState] = useState<LivePlaybackState>(
+    DEFAULT_LIVE_PLAYBACK_STATE,
+  );
+  const liveState = controlledLiveState ?? internalLiveState;
+  const setLiveState = onLiveStateChange ?? setInternalLiveState;
+
+  const liveChannel = liveState.channel;
+  const liveChannelKey = liveState.channelKey;
+  const currentIndex = liveState.currentIndex;
+  const isPlaying = liveState.isPlaying;
+  const isChannelHydrated = liveState.hydrated;
+
+  const setLiveChannel = useCallback(
+    (channel: string | null) => setLiveState((prev) => ({ ...prev, channel })),
+    [setLiveState],
+  );
+  const setLiveChannelKey = useCallback(
+    (channelKey: string | null) => setLiveState((prev) => ({ ...prev, channelKey })),
+    [setLiveState],
+  );
+  const setCurrentIndex = useCallback(
+    (updater: number | ((prev: number) => number)) =>
+      setLiveState((prev) => ({
+        ...prev,
+        currentIndex: typeof updater === 'function' ? updater(prev.currentIndex) : updater,
+      })),
+    [setLiveState],
+  );
+  const setIsPlaying = useCallback(
+    (isPlayingNext: boolean) => setLiveState((prev) => ({ ...prev, isPlaying: isPlayingNext })),
+    [setLiveState],
+  );
+
   const [copiedLink, setCopiedLink] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
@@ -158,7 +187,16 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   const currentVideo = playlist[currentIndex] || null;
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [previewTime, setPreviewTime] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (copiedLinkTimerRef.current) clearTimeout(copiedLinkTimerRef.current);
+    };
+  }, []);
   const [previewDuration, setPreviewDuration] = useState(0);
   const [videoPreviewError, setVideoPreviewError] = useState(false);
   const [hardwareVideoError, setHardwareVideoError] = useState<string | null>(null);
@@ -214,21 +252,43 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     setPreviewTime(0);
   }, [currentVideo?.id]);
 
-  // Initialize or fetch user's live channel
+  // Initialize or hydrate user's live channel from server without overwriting active OBS state
   useEffect(() => {
+    if (isChannelHydrated && liveChannel) return;
     let cancelled = false;
     const initChannel = async () => {
-      const saved = localStorage.getItem('live_obs_channel');
-      if (saved) {
-        setLiveChannel(saved);
-      }
       try {
         const ch = await api.getLiveChannel();
-        if (!cancelled && ch?.channel) {
-          setLiveChannel(ch.channel);
-          setLiveChannelKey(ch.key ?? null);
-          localStorage.setItem('live_obs_channel', ch.channel);
+        if (cancelled || !ch?.channel) return;
+
+        let nextIndex = currentIndex;
+        let nextPlaying = isPlaying;
+
+        const serverState = await api.getLiveChannelState(ch.channel, ch.key);
+        if (cancelled) return;
+
+        if (serverState) {
+          nextPlaying = Boolean(serverState.isPlaying);
+          if (serverState.videoId) {
+            const idx = playlist.findIndex((v) => v.id === serverState.videoId);
+            if (idx >= 0) nextIndex = idx;
+          }
+          if (serverState.videoConfig && typeof serverState.videoConfig === 'object') {
+            const merged = { ...DEFAULT_STUDIO_CONFIG, ...serverState.videoConfig };
+            setLiveConfig(merged);
+            setPreviewConfig(merged);
+          }
         }
+
+        localStorage.setItem('live_obs_channel', ch.channel);
+        setLiveState((prev) => ({
+          ...prev,
+          channel: ch.channel,
+          channelKey: ch.key ?? null,
+          currentIndex: nextIndex,
+          isPlaying: nextPlaying,
+          hydrated: true,
+        }));
       } catch (err) {
         console.warn('Erro ao obter canal live:', err);
       }
@@ -237,12 +297,13 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isChannelHydrated, liveChannel, playlist, currentIndex, isPlaying, setLiveState]);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3000);
+  }, []);
 
   useEffect(() => {
     saveStudioConfig(liveConfig);
@@ -259,15 +320,15 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }) => {
       if (!liveChannel) return;
 
+      const cfg = override?.videoConfig !== undefined ? override.videoConfig : liveConfig;
       const vidId = override?.videoId !== undefined ? override.videoId : currentVideo?.id ?? null;
       const playing = override?.isPlaying !== undefined ? override.isPlaying : isPlaying;
-      const muted = override?.isMuted !== undefined ? override.isMuted : isMuted;
-      const vol = override?.volume !== undefined ? override.volume : volume;
+      const muted = override?.isMuted !== undefined ? override.isMuted : cfg.isMuted;
+      const vol = override?.volume !== undefined ? override.volume : cfg.volume;
       const looping =
         override?.isLooping !== undefined
           ? override.isLooping
-          : playbackMode === 'loop-single';
-      const cfg = override?.videoConfig !== undefined ? override.videoConfig : liveConfig;
+          : cfg.loopMode === 'single';
 
       try {
         await api.pushLiveState(liveChannel, {
@@ -292,7 +353,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         }
       }
     },
-    [liveChannel, currentVideo?.id, isPlaying, isMuted, volume, playbackMode, liveConfig, liveSyncError],
+    [liveChannel, currentVideo?.id, isPlaying, liveConfig, liveSyncError],
   );
 
   const handleApplyToLive = useCallback(() => {
@@ -309,27 +370,25 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
 
   const handleDiscardPreviewChanges = useCallback(() => {
     setPreviewConfig(liveConfig);
-    setIsMuted(liveConfig.isMuted);
-    setVolume(liveConfig.volume);
     showToast('Ajustes descartados.');
   }, [liveConfig]);
 
   useEffect(() => {
-    if (!liveChannel) return;
+    if (!liveChannel || !isChannelHydrated) return;
     pushState();
     const timer = setInterval(() => {
       pushState();
     }, 3000);
     return () => clearInterval(timer);
-  }, [liveChannel, pushState]);
+  }, [liveChannel, isChannelHydrated, pushState]);
 
   useEffect(() => {
-    if (driveConnected && liveChannel) {
+    if (driveConnected && liveChannel && isChannelHydrated) {
       setLiveSyncError(null);
       setVideoPreviewError(false);
       pushState();
     }
-  }, [driveConnected, liveChannel, pushState]);
+  }, [driveConnected, liveChannel, isChannelHydrated, pushState]);
 
   const togglePlayPause = () => {
     const nextPlaying = !isPlaying;
@@ -341,7 +400,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     if (playlist.length === 0) return;
     let nextIndex = currentIndex + 1;
     if (nextIndex >= playlist.length) {
-      if (playbackMode === 'loop-playlist') {
+      if (liveConfig.loopMode === 'playlist') {
         nextIndex = 0;
       } else {
         setIsPlaying(false);
@@ -353,7 +412,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     const nextVideo = playlist[nextIndex];
     pushState({ videoId: nextVideo?.id ?? null, isPlaying: true });
     setIsPlaying(true);
-  }, [playlist, currentIndex, playbackMode, pushState]);
+  }, [playlist, currentIndex, liveConfig.loopMode, pushState, setCurrentIndex, setIsPlaying]);
 
   const playPrevious = () => {
     if (playlist.length === 0) return;
@@ -405,12 +464,17 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     ? `${window.location.origin}/live/${liveChannel}${liveChannelKey ? `?k=${encodeURIComponent(liveChannelKey)}` : ''}`
     : '';
 
-  const handleCopyObsLink = () => {
+  const handleCopyObsLink = async () => {
     if (!obsLink) return;
-    navigator.clipboard.writeText(obsLink);
-    setCopiedLink(true);
-    showToast('Link do OBS copiado.');
-    setTimeout(() => setCopiedLink(false), 2500);
+    try {
+      await navigator.clipboard?.writeText(obsLink);
+      setCopiedLink(true);
+      showToast('Link do OBS copiado.');
+      if (copiedLinkTimerRef.current) clearTimeout(copiedLinkTimerRef.current);
+      copiedLinkTimerRef.current = setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      showToast('Não foi possível copiar o link.');
+    }
   };
 
   const handleRegenerateChannel = async () => {
@@ -728,12 +792,12 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               >
                 {currentVideo ? (
                   <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
-                    {!videoPreviewError && liveChannel ? (
+                    {!videoPreviewError ? (
                       <video
                         ref={previewVideoRef}
                         key={currentVideo.id}
                         src={`/api/media/${encodeURIComponent(currentVideo.id)}/stream`}
-                        poster={currentVideo.thumbnailLink}
+                        poster={`/api/media/${encodeURIComponent(currentVideo.id)}/thumbnail?w=960`}
                         playsInline
                         muted={previewConfig.isMuted}
                         style={{
@@ -782,10 +846,9 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                       />
                     ) : (
                       <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
-                        {currentVideo.thumbnailLink ? (
-                          <img
-                            src={currentVideo.thumbnailLink}
-                            alt={currentVideo.name}
+                        <img
+                          src={`/api/media/${encodeURIComponent(currentVideo.id)}/thumbnail?w=960`}
+                          alt={currentVideo.name}
                             style={{
                               objectFit: previewConfig.fillMode,
                               objectPosition: `${
@@ -811,11 +874,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                             }}
                             className="w-full h-full select-none pointer-events-none"
                           />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-neutral-600 font-mono text-xs">
-                            Carregando...
-                          </div>
-                        )}
                         {videoPreviewError && (
                           <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center p-4 text-center z-20 gap-2.5">
                             <p className="text-xs font-medium text-neutral-200">
@@ -963,24 +1021,26 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const nextMode =
-                      playbackMode === 'loop-single'
-                        ? 'loop-playlist'
-                        : playbackMode === 'loop-playlist'
-                        ? 'sequential'
-                        : 'loop-single';
-                    setPlaybackMode(nextMode);
-                    pushState({ isLooping: nextMode === 'loop-single' });
+                    const nextLoopMode: StudioVideoConfig['loopMode'] =
+                      liveConfig.loopMode === 'single'
+                        ? 'playlist'
+                        : liveConfig.loopMode === 'playlist'
+                        ? 'none'
+                        : 'single';
+                    const nextLive = { ...liveConfig, loopMode: nextLoopMode };
+                    setLiveConfig(nextLive);
+                    setPreviewConfig((prev) => ({ ...prev, loopMode: nextLoopMode }));
+                    pushState({ videoConfig: nextLive, isLooping: nextLoopMode === 'single' });
                   }}
                   className="cursor-pointer px-2.5 py-1.5 rounded-lg border border-neutral-800 bg-neutral-900 hover:bg-neutral-800 text-neutral-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
                   title="Modo de repetição"
                 >
-                  {playbackMode === 'loop-single' ? (
+                  {liveConfig.loopMode === 'single' ? (
                     <>
                       <Repeat1 className="w-3.5 h-3.5" />
                       <span>Loop vídeo</span>
                     </>
-                  ) : playbackMode === 'loop-playlist' ? (
+                  ) : liveConfig.loopMode === 'playlist' ? (
                     <>
                       <Repeat className="w-3.5 h-3.5" />
                       <span>Loop fila</span>
@@ -995,18 +1055,20 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const nextMuted = !isMuted;
-                    setIsMuted(nextMuted);
-                    pushState({ isMuted: nextMuted });
+                    const nextMuted = !liveConfig.isMuted;
+                    const nextLive = { ...liveConfig, isMuted: nextMuted };
+                    setLiveConfig(nextLive);
+                    setPreviewConfig((prev) => ({ ...prev, isMuted: nextMuted }));
+                    pushState({ videoConfig: nextLive, isMuted: nextMuted });
                   }}
                   className={`cursor-pointer p-1.5 rounded-lg border transition-colors ${
-                    isMuted
+                    liveConfig.isMuted
                       ? 'bg-neutral-900 border-neutral-800 text-neutral-400'
                       : 'bg-white border-white text-black'
                   }`}
-                  title={isMuted ? 'Mudo' : 'Áudio ativo'}
+                  title={liveConfig.isMuted ? 'Mudo' : 'Áudio ativo'}
                 >
-                  {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  {liveConfig.isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 </button>
 
                 <input
@@ -1014,14 +1076,16 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                   min="0"
                   max="1"
                   step="0.05"
-                  value={volume}
+                  value={liveConfig.volume}
                   onChange={(e) => {
                     const val = parseFloat(e.target.value);
-                    setVolume(val);
-                    pushState({ volume: val });
+                    const nextLive = { ...liveConfig, volume: val };
+                    setLiveConfig(nextLive);
+                    setPreviewConfig((prev) => ({ ...prev, volume: val }));
+                    pushState({ videoConfig: nextLive, volume: val });
                   }}
                   className="w-20 accent-white cursor-pointer"
-                  title={`Volume: ${Math.round(volume * 100)}%`}
+                  title={`Volume: ${Math.round(liveConfig.volume * 100)}%`}
                 />
               </div>
             </div>
@@ -1077,15 +1141,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               onDiscardPreview={handleDiscardPreviewChanges}
               onChange={(next) => {
                 setPreviewConfig(next);
-                setIsMuted(next.isMuted);
-                setVolume(next.volume);
-                setPlaybackMode(
-                  next.loopMode === 'single'
-                    ? 'loop-single'
-                    : next.loopMode === 'playlist'
-                    ? 'loop-playlist'
-                    : 'sequential',
-                );
                 if (autoApplyToLive) {
                   setLiveConfig(next);
                   saveStudioConfig(next);
@@ -1102,9 +1157,6 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                 if (autoApplyToLive) {
                   setLiveConfig(DEFAULT_STUDIO_CONFIG);
                   saveStudioConfig(DEFAULT_STUDIO_CONFIG);
-                  setIsMuted(DEFAULT_STUDIO_CONFIG.isMuted);
-                  setVolume(DEFAULT_STUDIO_CONFIG.volume);
-                  setPlaybackMode('loop-single');
                   pushState({
                     videoConfig: DEFAULT_STUDIO_CONFIG,
                     isMuted: DEFAULT_STUDIO_CONFIG.isMuted,
@@ -1244,8 +1296,18 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                     return (
                       <div
                         key={`${video.id}-${index}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-current={isActive ? 'true' : undefined}
                         onClick={() => handleSelectVideo(index)}
-                        className={`cursor-pointer group flex items-center justify-between gap-2.5 p-2 rounded-lg border transition-colors ${
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectVideo(index);
+                          }
+                        }}
+                        className={`cursor-pointer group flex items-center justify-between gap-2.5 p-2 rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                           isActive
                             ? 'bg-neutral-900 border-white/40'
                             : 'bg-black border-neutral-900 hover:border-neutral-700'
@@ -1288,6 +1350,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                             onClick={(e) => movePlaylistItem(index, 'up', e)}
                             disabled={index === 0}
                             title="Subir"
+                            aria-label="Subir na fila"
                             className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white disabled:opacity-20"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
@@ -1298,6 +1361,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                             onClick={(e) => movePlaylistItem(index, 'down', e)}
                             disabled={index === playlist.length - 1}
                             title="Descer"
+                            aria-label="Descer na fila"
                             className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white disabled:opacity-20"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
@@ -1307,6 +1371,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                             type="button"
                             onClick={(e) => handleRemoveFromPlaylist(index, e)}
                             title="Remover"
+                            aria-label="Remover da fila"
                             className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />

@@ -17,7 +17,7 @@ class EventBus {
   private ensureHeartbeat() {
     if (this.heartbeatTimer) return;
     this.heartbeatTimer = setInterval(() => {
-      for (const set of this.userClients.values()) {
+      for (const [userId, set] of this.userClients.entries()) {
         for (const c of set) {
           try {
             c.res.write(': ping\n\n');
@@ -25,14 +25,20 @@ class EventBus {
             set.delete(c);
           }
         }
+        if (set.size === 0) {
+          this.userClients.delete(userId);
+        }
       }
-      for (const set of this.liveClients.values()) {
+      for (const [channel, set] of this.liveClients.entries()) {
         for (const c of set) {
           try {
             c.res.write(': ping\n\n');
           } catch {
             set.delete(c);
           }
+        }
+        if (set.size === 0) {
+          this.liveClients.delete(channel);
         }
       }
     }, HEARTBEAT_MS);
@@ -119,6 +125,9 @@ class EventBus {
         set.delete(client);
       }
     }
+    if (set.size === 0) {
+      this.userClients.delete(userId);
+    }
   }
 
   emitToLiveChannel(channel: string, event: string, payload: unknown): void {
@@ -132,6 +141,9 @@ class EventBus {
       } catch {
         set.delete(client);
       }
+    }
+    if (set.size === 0) {
+      this.liveClients.delete(channel);
     }
   }
 

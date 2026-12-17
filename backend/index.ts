@@ -41,7 +41,6 @@ async function bootstrap() {
     logger.info(`Sinal ${signal} recebido, iniciando encerramento gracioso...`, { signal });
 
     stopPipelineScheduler();
-    jobOrchestrator.stop();
     eventBus.stop();
 
     const forceTimeout = setTimeout(() => {
@@ -51,9 +50,11 @@ async function bootstrap() {
     forceTimeout.unref();
 
     server.close(() => {
-      logger.info('Servidor HTTP encerrado, drenando fila de escrita e fechando banco SQLite...');
-      ioCoordinator
-        .drain(4000)
+      logger.info('Servidor HTTP encerrado, aguardando jobs ativos e fechando banco SQLite...');
+      jobOrchestrator
+        .stopAndWait(4000)
+        .catch(() => {})
+        .then(() => ioCoordinator.drain(4000))
         .catch(() => {})
         .finally(() => {
           closeDatabases();

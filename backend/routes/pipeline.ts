@@ -11,6 +11,15 @@ import {
   triggerManualPipelineEnhancement,
 } from '../services/pipelineScheduler.js';
 
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 const router = Router();
 router.use(...authedMiddleware);
 
@@ -23,8 +32,10 @@ router.get('/metadata', (req: AuthedRequest, res) => {
   const resolution = String(req.query.resolution || '').trim();
   const category = String(req.query.category || '').trim();
   const search = String(req.query.q || '').trim();
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+  const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
+  const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0;
 
   let query = 'SELECT * FROM video_pipeline_metadata WHERE user_id = ?';
   const params: any[] = [sub];
@@ -71,8 +82,8 @@ router.get('/metadata', (req: AuthedRequest, res) => {
     nomeArquivo: r.nome_arquivo,
     nomePrincipal: r.nome_principal,
     formatoResolucao: r.formato_resolucao,
-    tagsExtraidas: JSON.parse(r.tags_extraidas || '[]'),
-    tagsClassificadas: JSON.parse(r.tags_classificadas || '{}'),
+    tagsExtraidas: safeJsonParse(r.tags_extraidas, []),
+    tagsClassificadas: safeJsonParse(r.tags_classificadas, {}),
     categoriaAgrupamento: r.categoria_agrupamento,
     extensao: r.extensao,
     prefixo: r.prefixo,
@@ -97,17 +108,35 @@ router.post('/process', (req: AuthedRequest, res) => {
   const sub = req.user!.sub;
   const { files } = req.body ?? {};
 
-  if (Array.isArray(files) && files.length > 0) {
-    const sample = files.slice(0, 5).map((f: string | { name: string }) => {
-      const name = typeof f === 'string' ? f : f.name;
-      return { ...classifyVideoMetadata(name), formatoResolucao: classifyVideoSpecs(name).formatKey };
-    });
+  if (files !== undefined) {
+    if (!Array.isArray(files)) {
+      return res.status(400).json({ error: 'Campo "files" deve ser um array.' });
+    }
+    if (files.length > 50) {
+      return res.status(400).json({ error: 'Máximo de 50 arquivos por chamada.' });
+    }
 
-    return res.json({
-      ok: true,
-      processedCount: files.length,
-      sample,
-    });
+    const names: string[] = [];
+    for (const f of files) {
+      const name = typeof f === 'string' ? f : f && typeof f === 'object' ? (f as any).name : null;
+      if (typeof name !== 'string' || !name.trim() || name.length > 500) {
+        return res.status(400).json({ error: 'Todos os itens de "files" devem possuir nome válido.' });
+      }
+      names.push(name.trim());
+    }
+
+    if (names.length > 0) {
+      const sample = names.map((name) => ({
+        ...classifyVideoMetadata(name),
+        formatoResolucao: classifyVideoSpecs(name).formatKey,
+      }));
+
+      return res.json({
+        ok: true,
+        processedCount: names.length,
+        sample,
+      });
+    }
   }
 
   const job = jobOrchestrator.enqueue({

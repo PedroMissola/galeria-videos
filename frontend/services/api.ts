@@ -241,6 +241,14 @@ async function authed(path: string, init: RequestInit = {}) {
   return res;
 }
 
+async function ensureOk(res: Response, fallbackMessage: string): Promise<Response> {
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body?.error || `${fallbackMessage} (HTTP ${res.status})`);
+  }
+  return res;
+}
+
 export const api = {
   async getDriveStatus(): Promise<DriveAuthStatus> {
     const res = await authed('/api/drive/status');
@@ -257,7 +265,8 @@ export const api = {
   },
 
   async disconnectDrive(): Promise<void> {
-    await authed('/api/drive/disconnect', { method: 'POST' });
+    const res = await authed('/api/drive/disconnect', { method: 'POST' });
+    await ensureOk(res, 'Falha ao desconectar Google Drive.');
   },
 
   async searchDriveFolders(query = 'FUNDOS'): Promise<DriveFolder[]> {
@@ -325,21 +334,23 @@ export const api = {
   },
 
   async cancelScan(): Promise<void> {
-    await authed('/api/scan/cancel', { method: 'POST' });
+    const res = await authed('/api/scan/cancel', { method: 'POST' });
+    await ensureOk(res, 'Falha ao cancelar varredura.');
   },
 
   async getFavorites(): Promise<string[]> {
     const res = await authed('/api/favorites');
-    if (!res.ok) return [];
+    await ensureOk(res, 'Falha ao carregar favoritos.');
     const data = await res.json();
     return data.videoIds ?? [];
   },
 
   async setFavorites(videoIds: string[]): Promise<void> {
-    await authed('/api/favorites', {
+    const res = await authed('/api/favorites', {
       method: 'PUT',
       body: JSON.stringify({ videoIds }),
     });
+    await ensureOk(res, 'Falha ao salvar favoritos.');
   },
 
   async getPreferences(): Promise<{ itemsPerPage: number; density: string } | null> {
@@ -349,10 +360,11 @@ export const api = {
   },
 
   async setPreferences(prefs: { itemsPerPage: number; density: string }): Promise<void> {
-    await authed('/api/preferences', {
+    const res = await authed('/api/preferences', {
       method: 'PUT',
       body: JSON.stringify(prefs),
     });
+    await ensureOk(res, 'Falha ao salvar preferências.');
   },
 
   async getPlaylist(): Promise<DriveVideo[]> {
@@ -363,21 +375,22 @@ export const api = {
   },
 
   async setPlaylist(videoIds: string[]): Promise<void> {
-    await authed('/api/playlist', {
+    const res = await authed('/api/playlist', {
       method: 'PUT',
       body: JSON.stringify({ videoIds }),
     });
+    await ensureOk(res, 'Falha ao salvar playlist.');
   },
 
   async exportPlaylistM3u8(): Promise<Blob> {
     const res = await authed('/api/playlist/export', { method: 'POST' });
-    if (!res.ok) throw new Error('Falha ao exportar playlist');
+    await ensureOk(res, 'Falha ao exportar playlist.');
     return res.blob();
   },
 
   async getStats(): Promise<CatalogStats | null> {
     const res = await authed('/api/stats');
-    if (!res.ok) return null;
+    await ensureOk(res, 'Falha ao carregar estatísticas do catálogo.');
     return res.json();
   },
 
@@ -421,6 +434,26 @@ export const api = {
     if (!res.ok) throw new Error('Falha ao revogar canal');
   },
 
+  async getLiveChannelState(
+    channel: string,
+    key?: string | null,
+  ): Promise<{
+    channel: string;
+    videoId: string | null;
+    currentTime: number;
+    isPlaying: boolean;
+    isMuted: boolean;
+    volume: number;
+    isLooping: boolean;
+    videoConfig?: any;
+  } | null> {
+    const qs = key ? `?k=${encodeURIComponent(key)}` : '';
+    const res = await authed(`/api/live/${encodeURIComponent(channel)}${qs}`);
+    if (res.status === 404 || res.status === 403) return null;
+    await ensureOk(res, 'Falha ao obter estado do canal ao vivo.');
+    return res.json();
+  },
+
   async pushLiveState(
     channel: string,
     state: {
@@ -433,27 +466,16 @@ export const api = {
       videoConfig?: any;
     },
   ): Promise<void> {
-    await authed(`/api/live/${encodeURIComponent(channel)}/state`, {
+    const res = await authed(`/api/live/${encodeURIComponent(channel)}/state`, {
       method: 'POST',
       body: JSON.stringify(state),
     });
-  },
-
-  async getPipelineSchedulerStatus(): Promise<any> {
-    const res = await authed('/api/pipeline/scheduler');
-    if (!res.ok) return null;
-    return res.json();
-  },
-
-  async triggerPipelineEnhancement(): Promise<any> {
-    const res = await authed('/api/pipeline/scheduler/run-now', { method: 'POST' });
-    if (!res.ok) throw new Error('Falha ao disparar aprimoramento');
-    return res.json();
+    await ensureOk(res, 'Falha ao atualizar estado da transmissão.');
   },
 
   async getJobsOverview(): Promise<JobsOverviewResponse | null> {
     const res = await authed('/api/jobs/overview');
-    if (!res.ok) return null;
+    await ensureOk(res, 'Falha ao carregar telemetria de jobs.');
     return res.json();
   },
 
@@ -470,7 +492,8 @@ export const api = {
   },
 
   async cancelJob(jobId: string): Promise<void> {
-    await authed(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+    const res = await authed(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+    await ensureOk(res, 'Falha ao cancelar job.');
   },
 
   async pauseJobPool(pool: WorkerPoolName): Promise<void> {

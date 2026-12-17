@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import { db } from '../database/db.js';
+import { ioCoordinator } from '../database/ioCoordinator.js';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
 import { ipPublicRateLimit } from '../middlewares/rateLimit.js';
 import { streamVideoFromDrive } from '../services/mediaService.js';
@@ -84,10 +85,12 @@ router.get('/channel', ...authedMiddleware, (req: AuthedRequest, res) => {
 
   if (!row) {
     const channel = crypto.randomBytes(8).toString('hex');
-    db.prepare(
-      `INSERT INTO live_channels (channel, user_id, key_version, is_revoked)
-       VALUES (?, ?, 1, 0)`,
-    ).run(channel, userId);
+    ioCoordinator.writeImmediateSync('live:getOrCreateChannel', (_writer, stmt) => {
+      stmt(
+        `INSERT INTO live_channels (channel, user_id, key_version, is_revoked)
+         VALUES (?, ?, 1, 0)`,
+      ).run(channel, userId);
+    });
     row = { channel, key_version: 1, expires_at: null };
   }
 
@@ -114,13 +117,13 @@ router.post('/channel', ...authedMiddleware, (req: AuthedRequest, res) => {
     )
     .all(userId) as Array<{ channel: string }>;
 
-  db.transaction(() => {
-    db.prepare('UPDATE live_channels SET is_revoked = 1, updated_at = unixepoch() WHERE user_id = ?').run(userId);
-    db.prepare(
+  ioCoordinator.writeImmediateSync('live:createChannel', (_writer, stmt) => {
+    stmt('UPDATE live_channels SET is_revoked = 1, updated_at = unixepoch() WHERE user_id = ?').run(userId);
+    stmt(
       `INSERT INTO live_channels (channel, user_id, key_version, is_revoked)
        VALUES (?, ?, 1, 0)`,
     ).run(channel, userId);
-  })();
+  });
 
   for (const prev of previousChannels) {
     eventBus.closeLiveChannel(prev.channel);
@@ -137,9 +140,11 @@ router.post('/:channel/revoke', ...authedMiddleware, (req: AuthedRequest, res) =
   const userId = req.user!.id;
   const { channel } = req.params;
 
-  const info = db
-    .prepare('UPDATE live_channels SET is_revoked = 1, updated_at = unixepoch() WHERE channel = ? AND user_id = ?')
-    .run(channel, userId);
+  const info = ioCoordinator.writeImmediateSync('live:revokeChannel', (_writer, stmt) =>
+    stmt(
+      'UPDATE live_channels SET is_revoked = 1, updated_at = unixepoch() WHERE channel = ? AND user_id = ?',
+    ).run(channel, userId),
+  );
 
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Canal não encontrado' });
@@ -201,28 +206,30 @@ router.post('/:channel/state', ...authedMiddleware, (req: AuthedRequest, res) =>
 
   const configJson = videoConfig ? JSON.stringify(videoConfig) : null;
 
-  db.prepare(
-    `UPDATE live_channels SET
-       video_id     = ?,
-       current_time = ?,
-       is_playing   = ?,
-       is_muted     = ?,
-       volume       = ?,
-       is_looping   = ?,
-       video_config = COALESCE(?, video_config),
-       updated_at   = unixepoch()
-     WHERE channel = ? AND user_id = ?`,
-  ).run(
-    normalizedVideoId,
-    currentTime,
-    isPlaying ? 1 : 0,
-    isMuted ? 1 : 0,
-    volume,
-    isLooping ? 1 : 0,
-    configJson,
-    channel,
-    userId,
-  );
+  ioCoordinator.writeImmediateSync('live:pushState', (_writer, stmt) => {
+    stmt(
+      `UPDATE live_channels SET
+         video_id     = ?,
+         current_time = ?,
+         is_playing   = ?,
+         is_muted     = ?,
+         volume       = ?,
+         is_looping   = ?,
+         video_config = COALESCE(?, video_config),
+         updated_at   = unixepoch()
+       WHERE channel = ? AND user_id = ?`,
+    ).run(
+      normalizedVideoId,
+      currentTime,
+      isPlaying ? 1 : 0,
+      isMuted ? 1 : 0,
+      volume,
+      isLooping ? 1 : 0,
+      configJson,
+      channel,
+      userId,
+    );
+  });
 
   res.json({ ok: true });
 

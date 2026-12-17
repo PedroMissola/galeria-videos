@@ -24,6 +24,7 @@ import eventsRouter from './routes/events.js';
 import jobsRouter from './routes/jobs.js';
 import mlCatalogRouter from './routes/mlCatalog.js';
 import { resourceGuard } from './runtime/resourceGuard.js';
+import { logger } from './utils/logger.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -43,7 +44,11 @@ app.use('/api', csrfOriginCheck);
 
 // Track user/API activity for ResourceGuard idle detection & exempt long-lived SSE/streaming endpoints from 35s timeout
 app.use((req, res, next) => {
-  if (!req.path.includes('/events')) {
+  if (
+    !req.path.includes('/events') &&
+    !req.path.startsWith('/api/health') &&
+    !req.path.startsWith('/api/live')
+  ) {
     resourceGuard.markActivity();
   }
   res.setHeader('Keep-Alive', 'timeout=35, max=1000');
@@ -101,6 +106,30 @@ app.get('*', (req, res, next) => {
     if (err) {
       next();
     }
+  });
+});
+
+// Global JSON error handler (prevents HTML stack traces on malformed JSON or unhandled route errors)
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && (err as any)?.status === 400)) {
+    return res.status(400).json({ error: 'JSON inválido no corpo da requisição.' });
+  }
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Payload excede o limite permitido.' });
+  }
+  const status =
+    typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+  logger.error('Unhandled Express error', {
+    method: req.method,
+    path: req.originalUrl,
+    status,
+    error: err?.message || String(err),
+  });
+  return res.status(status).json({
+    error: status >= 500 ? 'Erro interno do servidor.' : err?.message || 'Erro na requisição.',
   });
 });
 

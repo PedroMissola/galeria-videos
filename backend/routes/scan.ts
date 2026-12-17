@@ -2,9 +2,12 @@ import { Router } from 'express';
 import { authedMiddleware, type AuthedRequest } from '../auth/auth.js';
 import { DriveAuthError, getValidDriveAccessToken } from '../services/driveAuth.js';
 import { cancelScanJob, getScanStatus, startScanJob } from '../services/driveIndexer.js';
+import { logger } from '../utils/logger.js';
 
 const router = Router();
 router.use(...authedMiddleware);
+
+const DRIVE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 // POST /api/scan — starts asynchronous background scan (returns 202 Accepted)
 router.post('/', async (req: AuthedRequest, res) => {
@@ -16,6 +19,9 @@ router.post('/', async (req: AuthedRequest, res) => {
   if (!rootFolderId) {
     return res.status(400).json({ error: 'Parâmetro rootFolderId obrigatório' });
   }
+  if (!DRIVE_ID_RE.test(rootFolderId)) {
+    return res.status(400).json({ error: 'Parâmetro rootFolderId inválido' });
+  }
 
   try {
     // Validate Drive authorization upfront before queuing background job
@@ -26,9 +32,13 @@ router.post('/', async (req: AuthedRequest, res) => {
     if (err instanceof DriveAuthError) {
       return res.status(err.statusCode).json({ error: err.message, code: err.code });
     }
+    logger.error('Failed to start Drive scan', {
+      userId,
+      rootFolderId,
+      err: (err as Error)?.message || String(err),
+    });
     return res.status(500).json({
       error: 'Falha ao iniciar varredura do Google Drive',
-      details: (err as Error).message,
     });
   }
 });

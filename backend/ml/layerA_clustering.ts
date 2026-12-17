@@ -155,44 +155,97 @@ function agglomerativeCluster(
   totalN: number,
   distanceThreshold: number,
 ): number[][] {
-  if (indices.length <= 1) return indices.length === 1 ? [[indices[0]]] : [];
+  const m = indices.length;
+  if (m === 0) return [];
+  if (m === 1) return [[indices[0]]];
 
   const clusters: number[][] = indices.map((idx) => [idx]);
-  const active = new Uint8Array(clusters.length).fill(1);
+  const active = new Uint8Array(m).fill(1);
+  const sizes = new Int32Array(m).fill(1);
+  const clusterSim = new Float32Array(m * m);
+
+  for (let i = 0; i < m; i += 1) {
+    const srcRow = indices[i] * totalN;
+    const dstRow = i * m;
+    for (let j = i + 1; j < m; j += 1) {
+      const s = simMatrix[srcRow + indices[j]];
+      clusterSim[dstRow + j] = s;
+      clusterSim[j * m + i] = s;
+    }
+  }
+
+  const bestNeighbor = new Int32Array(m).fill(-1);
+  const bestNeighborSim = new Float32Array(m).fill(-1);
+
+  const recomputeBest = (i: number) => {
+    let bestJ = -1;
+    let bestS = -1;
+    const rowOff = i * m;
+    for (let j = 0; j < m; j += 1) {
+      if (j === i || !active[j]) continue;
+      const s = clusterSim[rowOff + j];
+      if (s > bestS) {
+        bestS = s;
+        bestJ = j;
+      }
+    }
+    bestNeighbor[i] = bestJ;
+    bestNeighborSim[i] = bestS;
+  };
+
+  for (let i = 0; i < m; i += 1) {
+    recomputeBest(i);
+  }
+
   const minSim = 1 - distanceThreshold;
 
   while (true) {
     let bestI = -1;
-    let bestJ = -1;
     let bestSim = -1;
 
-    for (let i = 0; i < clusters.length; i += 1) {
+    for (let i = 0; i < m; i += 1) {
       if (!active[i]) continue;
-      const ci = clusters[i];
-      for (let j = i + 1; j < clusters.length; j += 1) {
-        if (!active[j]) continue;
-        const cj = clusters[j];
-
-        let sumSim = 0;
-        for (let a = 0; a < ci.length; a += 1) {
-          const rowOff = ci[a] * totalN;
-          for (let b = 0; b < cj.length; b += 1) {
-            sumSim += simMatrix[rowOff + cj[b]];
-          }
-        }
-        const avgSim = sumSim / (ci.length * cj.length);
-        if (avgSim > bestSim) {
-          bestSim = avgSim;
-          bestI = i;
-          bestJ = j;
-        }
+      if (bestNeighborSim[i] > bestSim) {
+        bestSim = bestNeighborSim[i];
+        bestI = i;
       }
     }
 
     if (bestI === -1 || bestSim < minSim) break;
+    const bestJ = bestNeighbor[bestI];
+    if (bestJ === -1 || !active[bestJ]) break;
+
+    const sI = sizes[bestI];
+    const sJ = sizes[bestJ];
+    const sNew = sI + sJ;
+
+    const rowI = bestI * m;
+    const rowJ = bestJ * m;
+    for (let k = 0; k < m; k += 1) {
+      if (!active[k] || k === bestI || k === bestJ) continue;
+      const avg = (sI * clusterSim[rowI + k] + sJ * clusterSim[rowJ + k]) / sNew;
+      clusterSim[rowI + k] = avg;
+      clusterSim[k * m + bestI] = avg;
+    }
 
     clusters[bestI] = clusters[bestI].concat(clusters[bestJ]);
+    sizes[bestI] = sNew;
     active[bestJ] = 0;
+
+    recomputeBest(bestI);
+
+    for (let k = 0; k < m; k += 1) {
+      if (!active[k] || k === bestI) continue;
+      if (bestNeighbor[k] === bestI || bestNeighbor[k] === bestJ) {
+        recomputeBest(k);
+      } else {
+        const s = clusterSim[k * m + bestI];
+        if (s > bestNeighborSim[k]) {
+          bestNeighbor[k] = bestI;
+          bestNeighborSim[k] = s;
+        }
+      }
+    }
   }
 
   const result: number[][] = [];
@@ -289,6 +342,7 @@ function nameSubfamilyFromStems(stems: string[], familyName: string): string {
 
 export function fitHierarchicalFamilies(videos: PreprocessedVideo[]): {
   assignments: Map<string, FamilyAssignment>;
+  assignmentsByIndex: FamilyAssignment[];
   model: FamilyClusterModel;
 } {
   const uniqueStems = Array.from(new Set(videos.map((v) => v.theme_stem || 'outros')));
@@ -365,13 +419,16 @@ export function fitHierarchicalFamilies(videos: PreprocessedVideo[]): {
   }
 
   const assignments = new Map<string, FamilyAssignment>();
-  for (const v of videos) {
+  const assignmentsByIndex: FamilyAssignment[] = new Array(videos.length);
+  for (let i = 0; i < videos.length; i += 1) {
+    const v = videos[i];
     const a = stemToAssignment.get(v.theme_stem || 'outros') ?? {
       family: 'Outros',
       subfamily: 'Principal',
       similarity: 0,
     };
     assignments.set(v.raw_name, a);
+    assignmentsByIndex[i] = a;
   }
 
   const idfRecord: Record<string, number> = {};
@@ -381,6 +438,7 @@ export function fitHierarchicalFamilies(videos: PreprocessedVideo[]): {
 
   return {
     assignments,
+    assignmentsByIndex,
     model: {
       idf: idfRecord,
       familyCentroids,

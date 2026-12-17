@@ -118,6 +118,16 @@ export const SearchSuggestions: React.FC<SearchSuggestionsProps> = ({
         onFocus={() => setIsOpen(true)}
         onKeyDown={handleKeyDown}
         placeholder="Buscar vídeos..."
+        role="combobox"
+        aria-expanded={isOpen && suggestions.length > 0}
+        aria-controls="search-suggestions-listbox"
+        aria-autocomplete="list"
+        aria-activedescendant={
+          isOpen && selectedIndex >= 0 && selectedIndex < suggestions.length
+            ? `search-suggestion-${selectedIndex}`
+            : undefined
+        }
+        aria-label="Buscar vídeos"
         className="w-full pl-9 pr-8 py-2 rounded-lg bg-neutral-950 border border-neutral-800 text-neutral-100 placeholder-neutral-500 text-xs md:text-sm focus:outline-none focus:border-neutral-500 transition-colors"
       />
 
@@ -128,6 +138,7 @@ export const SearchSuggestions: React.FC<SearchSuggestionsProps> = ({
             onChange('');
             setIsOpen(false);
           }}
+          aria-label="Limpar busca"
           className="cursor-pointer absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-neutral-500 hover:text-white transition-colors"
         >
           <X className="w-3.5 h-3.5" />
@@ -136,13 +147,21 @@ export const SearchSuggestions: React.FC<SearchSuggestionsProps> = ({
 
       {isOpen && suggestions.length > 0 && (
         <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-neutral-950 border border-neutral-800 rounded-xl shadow-2xl overflow-hidden">
-          <div className="p-1.5 space-y-0.5 max-h-72 overflow-y-auto scrollbar-thin">
+          <div
+            id="search-suggestions-listbox"
+            role="listbox"
+            aria-label="Sugestões de busca"
+            className="p-1.5 space-y-0.5 max-h-72 overflow-y-auto scrollbar-thin"
+          >
             {suggestions.map((item, idx) => {
               const isSelected = selectedIndex === idx;
               return (
                 <button
                   type="button"
                   key={item.id}
+                  id={`search-suggestion-${idx}`}
+                  role="option"
+                  aria-selected={isSelected}
                   onClick={() => handleSelect(item)}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   className={`cursor-pointer w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between transition-colors ${

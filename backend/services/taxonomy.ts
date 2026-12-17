@@ -178,6 +178,8 @@ export function classifyVideoSpecs(
   } else if (is720p) {
     formatKey = '720P';
     resolutionLabel = '720P HD';
+  } else if (resolutionKey === 'SD') {
+    resolutionLabel = 'SD (<720p)';
   }
 
   return {

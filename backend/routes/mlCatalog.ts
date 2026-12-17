@@ -7,6 +7,38 @@ const router = Router();
 router.use(...authedMiddleware);
 
 // GET /api/ml-catalog/search?q=...&format=...&quality=...&category=...&family=...&subfamily=...&color=...&language=...
+function mapFormatFilterToMl(raw?: string): { format?: string; quality?: string } {
+  if (!raw) return {};
+  const upper = raw.trim().toUpperCase();
+  if (!upper || upper === 'ALL') return { format: 'all' };
+
+  if (upper === 'SUPER_ULTRAWIDE' || upper === 'SUPERWIDE' || upper === '32:9') {
+    return { format: 'Super Ultrawide' };
+  }
+  if (upper === 'TRIPLE_ULTRAWIDE' || upper === 'TRIPLE' || upper === '48:9') {
+    return { format: 'Triple Ultrawide' };
+  }
+  if (upper === 'ULTRAWIDE' || upper === '21:9') {
+    return { format: 'Ultrawide' };
+  }
+  if (upper === 'CORRUPTED') {
+    return { format: 'Corrupted' };
+  }
+  if (upper === '4K' || upper === 'UHD' || upper === '2160P') {
+    return { format: 'Normal 16:9', quality: '4K' };
+  }
+  if (upper === '1080P' || upper === 'FHD') {
+    return { format: 'Normal 16:9', quality: '1080p' };
+  }
+  if (upper === '1440P' || upper === 'QHD' || upper === '2K') {
+    return { format: 'Normal 16:9', quality: '1440p' };
+  }
+  if (upper === '720P' || upper === 'HD') {
+    return { format: 'Normal 16:9', quality: '720p' };
+  }
+  return { format: raw };
+}
+
 router.get('/search', (req: AuthedRequest, res) => {
   const engine = mlCatalogStore.getEngineForUser(req.user!.id);
   if (!engine) {
@@ -18,12 +50,13 @@ router.get('/search', (req: AuthedRequest, res) => {
   const q = String(req.query.q || '');
   const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 60;
   const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 60;
+  const mappedFormat = mapFormatFilterToMl(req.query.format ? String(req.query.format) : undefined);
 
   const result = engine.search(
     q,
     {
-      format: req.query.format ? String(req.query.format) : undefined,
-      quality: req.query.quality ? String(req.query.quality) : undefined,
+      format: mappedFormat.format,
+      quality: req.query.quality ? String(req.query.quality) : mappedFormat.quality,
       functional_category: req.query.category ? String(req.query.category) : undefined,
       family: req.query.family ? String(req.query.family) : undefined,
       subfamily: req.query.subfamily ? String(req.query.subfamily) : undefined,

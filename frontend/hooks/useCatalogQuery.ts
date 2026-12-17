@@ -117,6 +117,8 @@ export function useCatalogQuery(userId: string | null) {
   // Fetch catalog from backend (250ms debounce for text search)
   useEffect(() => {
     if (!userId) {
+      abortRef.current?.abort();
+      abortRef.current = null;
       setData(null);
       setIsLoading(false);
       return;
@@ -151,9 +153,6 @@ export function useCatalogQuery(userId: string | null) {
         )
         .then((res) => {
           if (!controller.signal.aborted) {
-            if (typeof res.catalogVersion === 'number') {
-              lastVersionRef.current = res.catalogVersion;
-            }
             setData(res);
           }
         })
@@ -170,6 +169,7 @@ export function useCatalogQuery(userId: string | null) {
 
     return () => {
       clearTimeout(timer);
+      abortRef.current?.abort();
     };
   }, [
     userId,

@@ -31,7 +31,7 @@ router.get('/folders', async (req: AuthedRequest, res) => {
 
   try {
     const accessToken = await getValidDriveAccessToken(userId);
-    const escaped = queryName.replace(/'/g, "\\'");
+    const escaped = queryName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const driveQuery =
       queryName.toUpperCase() === 'FUNDOS'
         ? `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains 'FUNDOS'`

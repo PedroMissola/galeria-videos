@@ -1,11 +1,8 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { DB_WAL_PATH } from '../config/paths.js';
 
 export type WorkerPoolName = 'io' | 'cpu' | 'db';
 export type JobPriorityBand = 'urgent' | 'normal' | 'low';
-
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), '.data');
-const WAL_PATH = path.join(DATA_DIR, 'gallery.db-wal');
 
 class ResourceGuard {
   private activeMediaStreams = 0;
@@ -47,8 +44,8 @@ class ResourceGuard {
 
   getWalSizeMB(): number {
     try {
-      if (!fs.existsSync(WAL_PATH)) return 0;
-      const bytes = fs.statSync(WAL_PATH).size;
+      if (!fs.existsSync(DB_WAL_PATH)) return 0;
+      const bytes = fs.statSync(DB_WAL_PATH).size;
       return +(bytes / (1024 * 1024)).toFixed(2);
     } catch {
       return 0;

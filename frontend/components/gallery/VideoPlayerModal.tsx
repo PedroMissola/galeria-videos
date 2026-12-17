@@ -15,6 +15,17 @@ import {
 import type { DriveVideo } from '../../types';
 import { api } from '../../services/api';
 
+function getSafeDriveUrl(webViewLink: string | undefined, videoId: string): string {
+  const fallback = `https://drive.google.com/file/d/${encodeURIComponent(videoId)}/view`;
+  if (!webViewLink) return fallback;
+  try {
+    const parsed = new URL(webViewLink);
+    return parsed.protocol === 'https:' ? parsed.toString() : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 interface VideoPlayerModalProps {
   video: DriveVideo | null;
   onClose: () => void;
@@ -53,6 +64,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     setStreamError(false);
@@ -89,7 +107,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (videoRef.current) {
       videoRef.current.playbackRate = playbackRate;
     }
-  }, [playbackRate, video?.id]);
+  }, [playbackRate, video?.id, retryToken]);
 
   const toggleFullscreen = async () => {
     try {
@@ -107,11 +125,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
-
       if (e.key === 'Escape') {
         onClose();
-      } else if (e.key === 'ArrowRight' && hasNext && onNext) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowRight' && hasNext && onNext) {
         onNext();
       } else if (e.key === 'ArrowLeft' && hasPrev && onPrev) {
         onPrev();
@@ -122,6 +149,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       } else if (e.key.toLowerCase() === 'm' && videoRef.current) {
         videoRef.current.muted = !videoRef.current.muted;
       } else if (e.key === ' ' && videoRef.current) {
+        if (target?.closest?.('button, a, select, input, textarea')) return;
         e.preventDefault();
         if (videoRef.current.paused) {
           videoRef.current.play().catch(() => {});
@@ -140,11 +168,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const posterUrl = `/api/media/${encodeURIComponent(video.id)}/thumbnail?w=1200`;
   const downloadUrl = `/api/media/${encodeURIComponent(video.id)}/download`;
 
-  const copyDriveLink = () => {
-    const link = video.webViewLink || `https://drive.google.com/file/d/${video.id}/view`;
-    navigator.clipboard.writeText(link);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const safeDriveUrl = getSafeDriveUrl(video.webViewLink, video.id);
+
+  const copyDriveLink = async () => {
+    try {
+      await navigator.clipboard?.writeText(safeDriveUrl);
+      setCopied(true);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted contexts
+    }
   };
 
   const metaParts = [
@@ -157,6 +191,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   return (
     <div
       ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="video-player-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-2 sm:p-4 md:p-6"
       onClick={onClose}
     >
@@ -170,7 +207,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <span className="text-[11px] px-2 py-0.5 rounded bg-neutral-900 text-neutral-400 font-mono border border-neutral-800 shrink-0">
               {currentIndex + 1} / {totalCount}
             </span>
-            <h2 className="text-sm font-medium text-neutral-100 truncate" title={video.name}>
+            <h2 id="video-player-title" className="text-sm font-medium text-neutral-100 truncate" title={video.name}>
               {video.name}
             </h2>
           </div>
@@ -180,6 +217,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={() => setIsLooping((p) => !p)}
               title={isLooping ? 'Loop ativado (L)' : 'Loop desativado (L)'}
+              aria-label={isLooping ? 'Desativar loop' : 'Ativar loop'}
               className={`cursor-pointer p-1.5 rounded-lg transition-colors ${
                 isLooping
                   ? 'bg-white text-black'
@@ -207,6 +245,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={toggleFullscreen}
               title="Tela cheia (F)"
+              aria-label="Tela cheia"
               className="cursor-pointer p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors hidden sm:block"
             >
               <Maximize2 className="w-4 h-4" />
@@ -216,6 +255,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={onClose}
               title="Fechar (Esc)"
+              aria-label="Fechar player"
               className="cursor-pointer p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors"
             >
               <X className="w-4 h-4" />
@@ -230,6 +270,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={onPrev}
               title="Anterior"
+              aria-label="Vídeo anterior"
               className="cursor-pointer absolute left-3 z-20 p-2 rounded-full bg-black/70 hover:bg-neutral-900 text-white border border-white/15 transition-colors"
             >
               <ChevronLeft className="w-5 h-5" />
@@ -241,6 +282,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={onNext}
               title="Próximo"
+              aria-label="Próximo vídeo"
               className="cursor-pointer absolute right-3 z-20 p-2 rounded-full bg-black/70 hover:bg-neutral-900 text-white border border-white/15 transition-colors"
             >
               <ChevronRight className="w-5 h-5" />
@@ -265,7 +307,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   <span>Tentar novamente</span>
                 </button>
                 <a
-                  href={video.webViewLink || `https://drive.google.com/file/d/${video.id}/view`}
+                  href={safeDriveUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium"
@@ -286,6 +328,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               playsInline
               preload="metadata"
               loop={isLooping}
+              onLoadedMetadata={(e) => {
+                e.currentTarget.playbackRate = playbackRate;
+              }}
               onError={() => setStreamError(true)}
               className={`w-full h-full object-contain bg-black ${
                 similarVideos.length > 0 ? 'max-h-[58vh]' : 'max-h-[70vh]'
@@ -305,6 +350,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={copyDriveLink}
               title="Copiar link"
+              aria-label="Copiar link"
               className="cursor-pointer p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white transition-colors"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5" />}
@@ -312,10 +358,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
             {video.webViewLink && (
               <a
-                href={video.webViewLink}
+                href={safeDriveUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 title="Abrir no Drive"
+                aria-label="Abrir no Drive"
                 className="p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white transition-colors"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

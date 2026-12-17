@@ -274,13 +274,22 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
              WHERE ${baseFilter.whereSql}`,
           ).get(...baseFilter.params) as { total: number; bytes: number });
 
+    const hasMlFilters =
+      (input.category && input.category !== 'all') ||
+      (input.family && input.family !== 'all') ||
+      (input.subfamily && input.subfamily !== 'all') ||
+      (input.color && input.color !== 'all') ||
+      (input.language && input.language !== 'all') ||
+      (input.status && input.status !== 'valid');
+
     // 2. Dynamic contextualized facets
     const formatRows =
       !baseFilter.ftsQuery &&
       (!input.aspectRatio || input.aspectRatio === 'all') &&
       (!input.folderId || input.folderId === 'all') &&
       !input.tag?.trim() &&
-      !input.favorites
+      !input.favorites &&
+      !hasMlFilters
         ? (stmt(
             `SELECT format_key, video_count AS count
              FROM v_user_format_distribution
@@ -330,7 +339,8 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       normalizeFormatFilter(input.format) === 'all' &&
       (!input.aspectRatio || input.aspectRatio === 'all') &&
       !input.tag?.trim() &&
-      !input.favorites;
+      !input.favorites &&
+      !hasMlFilters;
 
     let folderCountMap: Map<string, number> | null = null;
     if (!folderFacetIsGlobal) {
@@ -358,7 +368,8 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       normalizeFormatFilter(input.format) === 'all' &&
       (!input.aspectRatio || input.aspectRatio === 'all') &&
       (!input.folderId || input.folderId === 'all') &&
-      !input.favorites
+      !input.favorites &&
+      !hasMlFilters
         ? (stmt(
             `SELECT theme AS tag, video_count AS count
              FROM v_user_top_themes
@@ -742,12 +753,15 @@ export function getSimilarVideos(userId: string, targetId: string): DriveVideo[]
          SELECT id FROM (SELECT id FROM videos WHERE user_id = ? AND format_key = ? AND ? != '' AND id != ? LIMIT 20)
        )
        SELECT v.*,
+         CASE WHEN f.video_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
          (CASE WHEN v.categoria_agrupamento = ? AND ? != '' THEN 4 ELSE 0 END) +
          (CASE WHEN v.nome_principal = ? AND ? != '' THEN 3 ELSE 0 END) +
          (CASE WHEN v.folder_id = ? AND ? != '' THEN 2 ELSE 0 END) +
          (CASE WHEN v.format_key = ? AND ? != '' THEN 1 ELSE 0 END) AS score
        FROM candidates c
        JOIN videos v ON v.user_id = ? AND v.id = c.id
+       LEFT JOIN favorites f ON f.user_id = v.user_id AND f.video_id = v.id
+       WHERE COALESCE(v.media_status, 'valid') = 'valid'
        ORDER BY score DESC, COALESCE(v.created_time, v.modified_time) DESC
        LIMIT 10`,
     ).all(

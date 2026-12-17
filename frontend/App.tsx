@@ -26,6 +26,8 @@ import {
   KeyRound,
 } from 'lucide-react';
 
+import type { LivePlaybackState } from './components/studio/LiveStudio';
+
 const LiveStudio = React.lazy(() => import('./components/studio/LiveStudio'));
 const VideoPlayerModal = React.lazy(() => import('./components/gallery/VideoPlayerModal'));
 const AnalyticsPanel = React.lazy(() => import('./components/analytics/AnalyticsPanel'));
@@ -112,6 +114,23 @@ export default function App() {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [activeVideo, setActiveVideo] = useState<DriveVideo | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [livePlayback, setLivePlayback] = useState<LivePlaybackState>({
+    channel: null,
+    channelKey: null,
+    currentIndex: 0,
+    isPlaying: false,
+    hydrated: false,
+  });
+
+  useEffect(() => {
+    setLivePlayback({
+      channel: null,
+      channelKey: null,
+      currentIndex: 0,
+      isPlaying: false,
+      hydrated: false,
+    });
+  }, [user?.id]);
 
   // Load persisted UI preferences (only override limit if not explicitly set in URL)
   useEffect(() => {
@@ -183,21 +202,25 @@ export default function App() {
   ]);
 
   const handleRefresh = async () => {
-    if (!driveConnected) {
-      await handleConnectDrive();
-      return;
-    }
-
-    if (currentRootFolder) {
-      await startScan(currentRootFolder.id, currentRootFolder.name, false);
-    } else {
-      const candidates = await api.searchDriveFolders('FUNDOS');
-      setDetectedFolders(candidates);
-      if (candidates.length > 0) {
-        await startScan(candidates[0].id, candidates[0].name, true);
-      } else {
-        setIsFolderPickerOpen(true);
+    try {
+      if (!driveConnected) {
+        await handleConnectDrive();
+        return;
       }
+
+      if (currentRootFolder) {
+        await startScan(currentRootFolder.id, currentRootFolder.name, false);
+      } else {
+        const candidates = await api.searchDriveFolders('FUNDOS');
+        setDetectedFolders(candidates);
+        if (candidates.length > 0) {
+          await startScan(candidates[0].id, candidates[0].name, true);
+        } else {
+          setIsFolderPickerOpen(true);
+        }
+      }
+    } catch (err) {
+      console.warn('Falha ao atualizar catálogo:', err);
     }
   };
 
@@ -212,7 +235,11 @@ export default function App() {
   const handleSelectRootFolder = async (folder: DriveFolder) => {
     setIsFolderPickerOpen(false);
     updateFilters({ folderId: 'all', page: 1 });
-    await startScan(folder.id, folder.name, true);
+    try {
+      await startScan(folder.id, folder.name, true);
+    } catch (err) {
+      console.warn('Falha ao iniciar varredura da pasta selecionada:', err);
+    }
   };
 
   const handleOpenFolderPicker = async () => {
@@ -375,6 +402,8 @@ export default function App() {
               onConnectDrive={handleConnectDrive}
               onBackToGallery={() => updateFilters({ tab: 'gallery' }, false)}
               onOpenMobileMenu={() => setIsSidebarOpen(true)}
+              liveState={livePlayback}
+              onLiveStateChange={setLivePlayback}
             />
           </Suspense>
         ) : filters.tab === 'analytics' ? (
@@ -510,7 +539,7 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-              ) : totalCatalogVideos === 0 && !isScanning ? (
+              ) : totalCatalogVideos === 0 && !isScanning && !catalogError ? (
                 <div className="flex flex-col items-center justify-center py-20 px-4 text-center border border-dashed border-neutral-800 rounded-2xl bg-neutral-950">
                   <div className="w-12 h-12 rounded-xl bg-neutral-900 border border-neutral-800 flex items-center justify-center text-neutral-400 mb-4">
                     <FolderOpen className="w-6 h-6" />

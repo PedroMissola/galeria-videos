@@ -37,6 +37,7 @@ export function LiveView() {
   const channelKey = new URLSearchParams(window.location.search).get('k') || '';
 
   const [state, setState] = useState<LiveState | null>(null);
+  const [channelError, setChannelError] = useState<string | null>(null);
   const [lastPing, setLastPing] = useState<number>(Date.now());
   const [showHud, setShowHud] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
@@ -61,15 +62,43 @@ export function LiveView() {
     if (!channel) return;
     let cancelled = false;
     let sseConnected = false;
+    let terminalError = false;
+    setChannelError(null);
 
     const keyQuery = channelKey ? `?k=${encodeURIComponent(channelKey)}` : '';
+    let es: EventSource | null = null;
+    let interval: ReturnType<typeof setInterval> | null = null;
+
+    const stopStreaming = () => {
+      terminalError = true;
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+      es?.close();
+    };
 
     const fetchState = async () => {
+      if (terminalError) return;
       try {
         const res = await fetch(`/api/live/${encodeURIComponent(channel)}${keyQuery}`);
+        if (res.status === 403 || res.status === 404) {
+          const errBody = await res.json().catch(() => ({}));
+          if (!cancelled) {
+            setChannelError(
+              errBody?.error ||
+                (res.status === 403
+                  ? 'Acesso ao canal revogado ou chave inválida.'
+                  : 'Canal de transmissão não encontrado.'),
+            );
+          }
+          stopStreaming();
+          return;
+        }
         if (!res.ok) return;
         const data: LiveState = await res.json();
         if (!cancelled) {
+          setChannelError(null);
           setState(data);
           setLastPing(Date.now());
         }
@@ -80,7 +109,6 @@ export function LiveView() {
 
     fetchState();
 
-    let es: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
       es = new EventSource(`/api/live/${encodeURIComponent(channel)}/events${keyQuery}`);
       es.addEventListener('connected', () => {
@@ -95,28 +123,38 @@ export function LiveView() {
           }
         } catch {}
       });
+      es.addEventListener('live:revoked', () => {
+        if (!cancelled) {
+          setChannelError('Acesso ao canal revogado.');
+        }
+        stopStreaming();
+      });
       es.onerror = () => {
         sseConnected = false;
       };
     }
 
-    // Lightweight fallback poll only if SSE drops
-    const interval = setInterval(() => {
-      if (!sseConnected) {
+    // Lightweight fallback poll only if SSE drops and no terminal 403/404 occurred
+    interval = setInterval(() => {
+      if (!sseConnected && !terminalError) {
         fetchState();
       }
     }, 5000);
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
       es?.close();
     };
   }, [channel, channelKey]);
 
   useEffect(() => {
+    if (!state?.videoId || !state?.mediaUrl) {
+      lastVideoIdRef.current = null;
+      return;
+    }
     const v = videoRef.current;
-    if (!v || !state) return;
+    if (!v) return;
 
     const targetMuted = activeConfig.isMuted ?? state.isMuted;
     const targetVolume = activeConfig.volume !== undefined ? activeConfig.volume : state.volume;
@@ -174,6 +212,9 @@ export function LiveView() {
     }
   };
 
+  const safeWidth = Math.max(160, Number(activeConfig.outputWidth) || 1920);
+  const safeHeight = Math.max(160, Number(activeConfig.outputHeight) || 1080);
+
   const videoStyle: React.CSSProperties = {
     ...configToObjectFit(activeConfig),
     filter: configToCssFilter(activeConfig),
@@ -188,6 +229,14 @@ export function LiveView() {
     return (
       <div className="w-screen h-screen bg-black flex flex-col items-center justify-center text-neutral-500 font-mono text-xs gap-2 select-none">
         <p>CANAL NÃO ESPECIFICADO</p>
+      </div>
+    );
+  }
+
+  if (channelError) {
+    return (
+      <div className="w-screen h-screen bg-black flex flex-col items-center justify-center text-neutral-400 font-mono text-xs gap-2 select-none px-4 text-center">
+        <p className="tracking-wider uppercase text-neutral-300">{channelError}</p>
       </div>
     );
   }
@@ -212,11 +261,11 @@ export function LiveView() {
       <div
         className="relative overflow-hidden flex items-center justify-center"
         style={{
-          aspectRatio: `${activeConfig.outputWidth} / ${activeConfig.outputHeight}`,
+          aspectRatio: `${safeWidth} / ${safeHeight}`,
           width: '100%',
           height: '100%',
-          maxWidth: `calc(100vh * ${activeConfig.outputWidth} / ${activeConfig.outputHeight})`,
-          maxHeight: `calc(100vw * ${activeConfig.outputHeight} / ${activeConfig.outputWidth})`,
+          maxWidth: `calc(100vh * ${safeWidth} / ${safeHeight})`,
+          maxHeight: `calc(100vw * ${safeHeight} / ${safeWidth})`,
           backgroundColor: activeConfig.backgroundColor || '#000000',
         }}
       >

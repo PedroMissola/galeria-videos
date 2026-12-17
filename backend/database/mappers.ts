@@ -21,7 +21,7 @@ export function mapVideo(row: any): DriveVideo {
     height,
     durationSeconds,
     durationFormatted: formatDuration(durationSeconds),
-    aspectRatio: height > 0 ? width / height : 1.777,
+    aspectRatio: height > 0 ? width / height : 0,
     aspectRatioLabel: row.aspect_ratio_label || '',
     resolutionLabel: row.resolution_label || '',
     folderId: row.folder_id || undefined,

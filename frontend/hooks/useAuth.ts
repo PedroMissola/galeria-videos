@@ -7,6 +7,7 @@ import {
   type AppUser,
 } from '../services/auth';
 import { api, type DriveAuthStatus } from '../services/api';
+import { clearAllUserLocalCache } from '../services/ndiBroadcast';
 
 const DEFAULT_DRIVE_STATUS: DriveAuthStatus = {
   connected: false,
@@ -93,6 +94,7 @@ export function useAuth() {
   }, [refreshDriveStatus]);
 
   const signOut = useCallback(async () => {
+    clearAllUserLocalCache();
     await signOutUser();
     setDriveStatus(DEFAULT_DRIVE_STATUS);
   }, []);

@@ -25,20 +25,29 @@ export const authClient = createAuthClient({
 });
 
 export async function signInWithGoogle(): Promise<void> {
-  await authClient.signIn.social({
+  const result = (await authClient.signIn.social({
     provider: 'google',
     callbackURL: window.location.href,
-  });
+  })) as { error?: { message?: string } } | undefined;
+  if (result?.error) {
+    throw new Error(result.error.message || 'Falha ao iniciar autenticação com Google.');
+  }
 }
 
 export async function connectGoogleDrive(): Promise<void> {
-  await authClient.linkSocial({
+  const result = (await authClient.linkSocial({
     provider: 'google',
     scopes: ['https://www.googleapis.com/auth/drive.readonly'],
     callbackURL: window.location.href,
-  });
+  })) as { error?: { message?: string } } | undefined;
+  if (result?.error) {
+    throw new Error(result.error.message || 'Falha ao autorizar Google Drive.');
+  }
 }
 
 export async function signOutUser(): Promise<void> {
-  await authClient.signOut({});
+  const result = (await authClient.signOut({})) as { error?: { message?: string } } | undefined;
+  if (result?.error) {
+    throw new Error(result.error.message || 'Falha ao encerrar sessão.');
+  }
 }

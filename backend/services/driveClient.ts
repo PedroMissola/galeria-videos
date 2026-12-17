@@ -39,6 +39,7 @@ export async function driveApiJson<T = any>({
   const url = path.startsWith('http') ? path : `${DRIVE_API_BASE}${path}`;
   let attempt = 0;
   let forceRefresh = false;
+  let refreshedOn401 = false;
 
   while (true) {
     if (signal?.aborted) {
@@ -59,9 +60,9 @@ export async function driveApiJson<T = any>({
         signal: controller.signal,
       });
 
-      if (res.status === 401 && attempt === 0) {
+      if (res.status === 401 && !refreshedOn401) {
+        refreshedOn401 = true;
         forceRefresh = true;
-        attempt += 1;
         continue;
       }
 

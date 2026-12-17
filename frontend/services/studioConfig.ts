@@ -115,229 +115,6 @@ export function formatTimecode(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export interface StudioPreset {
-  id: string;
-  name: string;
-  emoji: string;
-  description: string;
-  config: Partial<StudioVideoConfig>;
-  obsRecommendations?: {
-    bitrateKbps?: number;
-    codec?: string;
-    chroma?: string;
-    keyframeSec?: number;
-    encoderPreset?: string;
-    colorSpace?: string;
-    colorRange?: string;
-  };
-}
-
-export const STUDIO_PRESETS: StudioPreset[] = [
-  {
-    id: 'cinema-4k',
-    name: 'Cinema 4K',
-    emoji: '🎬',
-    description: 'Máxima qualidade, ideal para telões e exibição',
-    config: {
-      outputWidth: 3840,
-      outputHeight: 2160,
-      aspectPreset: '16:9',
-      fillMode: 'contain',
-      imageRendering: 'auto',
-      videoQualityPreset: 'max',
-      transition: 'fade',
-      transitionDurationMs: 1500,
-    },
-    obsRecommendations: {
-      bitrateKbps: 20000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-      encoderPreset: 'slow',
-      colorSpace: 'BT.709',
-      colorRange: 'Full',
-    },
-  },
-  {
-    id: 'full-hd',
-    name: 'Full HD Padrão',
-    emoji: '📺',
-    description: 'Melhor equilíbrio entre qualidade e performance',
-    config: {
-      outputWidth: 1920,
-      outputHeight: 1080,
-      aspectPreset: '16:9',
-      fillMode: 'contain',
-      videoQualityPreset: 'high',
-    },
-    obsRecommendations: {
-      bitrateKbps: 6000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-      encoderPreset: 'medium',
-      colorRange: 'Full',
-    },
-  },
-  {
-    id: 'ultrawide',
-    name: 'Ultrawide 21:9',
-    emoji: '🌌',
-    description: 'Para monitores ultrawide e conteúdo cinematográfico',
-    config: {
-      outputWidth: 2560,
-      outputHeight: 1080,
-      aspectPreset: '21:9',
-      fillMode: 'contain',
-      videoQualityPreset: 'high',
-    },
-    obsRecommendations: {
-      bitrateKbps: 8000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-      encoderPreset: 'medium',
-    },
-  },
-  {
-    id: 'vertical',
-    name: 'Vertical 9:16',
-    emoji: '📱',
-    description: 'Reels, Shorts, TikTok e Totens',
-    config: {
-      outputWidth: 1080,
-      outputHeight: 1920,
-      aspectPreset: '9:16',
-      fillMode: 'contain',
-      videoQualityPreset: 'high',
-    },
-    obsRecommendations: {
-      bitrateKbps: 6000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-    },
-  },
-  {
-    id: 'quadrado-1-1',
-    name: 'Quadrado 1:1',
-    emoji: '⏹️',
-    description: 'Retorno de palco, painéis quadrados e feeds',
-    config: {
-      outputWidth: 1080,
-      outputHeight: 1080,
-      aspectPreset: '1:1',
-      fillMode: 'contain',
-      videoQualityPreset: 'high',
-    },
-    obsRecommendations: {
-      bitrateKbps: 6000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-    },
-  },
-  {
-    id: 'classico-4-3',
-    name: 'Clássico 4:3',
-    emoji: '📺',
-    description: 'Projetores 4:3 e telas legadas',
-    config: {
-      outputWidth: 1440,
-      outputHeight: 1080,
-      aspectPreset: '4:3',
-      fillMode: 'contain',
-      videoQualityPreset: 'high',
-    },
-    obsRecommendations: {
-      bitrateKbps: 6000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-    },
-  },
-  {
-    id: 'super-ultrawide-32-9',
-    name: 'Super Ultrawide 32:9',
-    emoji: '🌌',
-    description: 'Paredes de LED triplas e telões panorâmicos',
-    config: {
-      outputWidth: 3840,
-      outputHeight: 1080,
-      aspectPreset: '32:9',
-      fillMode: 'contain',
-      videoQualityPreset: 'high',
-    },
-    obsRecommendations: {
-      bitrateKbps: 10000,
-      codec: 'H.264 (NVENC)',
-      chroma: '4:2:0',
-      keyframeSec: 2,
-    },
-  },
-  {
-    id: 'low-latency',
-    name: 'Baixa Latência',
-    emoji: '⚡',
-    description: 'Menor latência possível, sem transições',
-    config: {
-      outputWidth: 1280,
-      outputHeight: 720,
-      videoQualityPreset: 'medium',
-      transition: 'cut',
-      transitionDurationMs: 0,
-      imageRendering: 'auto',
-    },
-    obsRecommendations: {
-      bitrateKbps: 4000,
-      encoderPreset: 'ultrafast',
-      keyframeSec: 1,
-    },
-  },
-  {
-    id: 'pixel-retro',
-    name: 'Retro / Pixel Art',
-    emoji: '🕹️',
-    description: 'Interpolação nearest para pixel art',
-    config: {
-      outputWidth: 1920,
-      outputHeight: 1080,
-      imageRendering: 'pixelated',
-      videoQualityPreset: 'lossless',
-      saturation: 130,
-      contrast: 110,
-    },
-  },
-  {
-    id: 'film-look',
-    name: 'Film Look',
-    emoji: '🎞️',
-    description: 'Aparência de cinema com cores suaves',
-    config: {
-      brightness: 97,
-      contrast: 115,
-      saturation: 90,
-      sepia: 5,
-      transition: 'dissolve',
-      transitionDurationMs: 2000,
-    },
-  },
-  {
-    id: 'vhs-vintage',
-    name: 'VHS Vintage',
-    emoji: '📼',
-    description: 'Aparência retrô de fita VHS',
-    config: {
-      blur: 0.5,
-      contrast: 120,
-      saturation: 110,
-      sepia: 15,
-      transition: 'fade',
-      transitionDurationMs: 800,
-    },
-  },
-];
-
 const STORAGE_KEY = 'studio_video_config_v1';
 
 export function areConfigsEqual(a: StudioVideoConfig, b: StudioVideoConfig): boolean {
@@ -415,11 +192,40 @@ export function getChangedConfigKeys(preview: StudioVideoConfig, live: StudioVid
   return changes;
 }
 
+function clampNum(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
 export function loadStudioConfig(): StudioVideoConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_STUDIO_CONFIG };
-    return { ...DEFAULT_STUDIO_CONFIG, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_STUDIO_CONFIG };
+    const merged: StudioVideoConfig = { ...DEFAULT_STUDIO_CONFIG, ...parsed };
+    merged.outputWidth = Math.round(clampNum(merged.outputWidth, 160, 7680, DEFAULT_STUDIO_CONFIG.outputWidth));
+    merged.outputHeight = Math.round(clampNum(merged.outputHeight, 160, 7680, DEFAULT_STUDIO_CONFIG.outputHeight));
+    merged.zoom = clampNum(merged.zoom, 0.25, 4, DEFAULT_STUDIO_CONFIG.zoom);
+    merged.offsetX = clampNum(merged.offsetX, -2000, 2000, DEFAULT_STUDIO_CONFIG.offsetX);
+    merged.offsetY = clampNum(merged.offsetY, -2000, 2000, DEFAULT_STUDIO_CONFIG.offsetY);
+    merged.padding = clampNum(merged.padding, 0, 500, DEFAULT_STUDIO_CONFIG.padding);
+    merged.brightness = clampNum(merged.brightness, 0, 200, DEFAULT_STUDIO_CONFIG.brightness);
+    merged.contrast = clampNum(merged.contrast, 0, 200, DEFAULT_STUDIO_CONFIG.contrast);
+    merged.saturation = clampNum(merged.saturation, 0, 200, DEFAULT_STUDIO_CONFIG.saturation);
+    merged.hueRotate = clampNum(merged.hueRotate, -180, 180, DEFAULT_STUDIO_CONFIG.hueRotate);
+    merged.blur = clampNum(merged.blur, 0, 20, DEFAULT_STUDIO_CONFIG.blur);
+    merged.sepia = clampNum(merged.sepia, 0, 100, DEFAULT_STUDIO_CONFIG.sepia);
+    merged.volume = clampNum(merged.volume, 0, 1, DEFAULT_STUDIO_CONFIG.volume);
+    merged.playbackRate = clampNum(merged.playbackRate, 0.25, 4, DEFAULT_STUDIO_CONFIG.playbackRate);
+    merged.transitionDurationMs = clampNum(
+      merged.transitionDurationMs,
+      0,
+      10000,
+      DEFAULT_STUDIO_CONFIG.transitionDurationMs,
+    );
+    return merged;
   } catch {
     return { ...DEFAULT_STUDIO_CONFIG };
   }

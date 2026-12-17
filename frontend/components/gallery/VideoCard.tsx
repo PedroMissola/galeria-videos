@@ -1,6 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Play, ExternalLink, Download, Check, Copy, Star, Radio } from 'lucide-react';
 import { DriveVideo } from '../../types';
+
+function getSafeDriveUrl(webViewLink: string | undefined, videoId: string): string {
+  const fallback = `https://drive.google.com/file/d/${encodeURIComponent(videoId)}/view`;
+  if (!webViewLink) return fallback;
+  try {
+    const parsed = new URL(webViewLink);
+    return parsed.protocol === 'https:' ? parsed.toString() : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 interface VideoCardProps {
   video: DriveVideo;
@@ -27,6 +38,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [copied, setCopied] = useState(false);
   const [thumbError, setThumbError] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (thumbVersion > 0) {
@@ -40,12 +58,17 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     ? `/api/media/${encodeURIComponent(video.id)}/thumbnail?w=${thumbWidth}${thumbVersion > 0 ? `&v=${thumbVersion}` : ''}`
     : null;
 
-  const handleCopyLink = (e: React.MouseEvent) => {
+  const handleCopyLink = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    const link = video.webViewLink || `https://drive.google.com/file/d/${video.id}/view`;
-    navigator.clipboard.writeText(link);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const link = getSafeDriveUrl(video.webViewLink, video.id);
+    try {
+      await navigator.clipboard?.writeText(link);
+      setCopied(true);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted contexts
+    }
   };
 
   const handleDownload = (e: React.MouseEvent) => {
@@ -63,14 +86,24 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
   const handleDriveView = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const link = video.webViewLink || `https://drive.google.com/file/d/${video.id}/view`;
+    const link = getSafeDriveUrl(video.webViewLink, video.id);
     window.open(link, '_blank', 'noopener,noreferrer');
   };
 
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={`Reproduzir ${video.cleanName || video.name}`}
       onClick={() => onPlay(video)}
-      className="group cursor-pointer relative flex flex-col bg-neutral-950 border border-neutral-900 hover:border-neutral-700 rounded-xl overflow-hidden transition-colors"
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onPlay(video);
+        }
+      }}
+      className="group cursor-pointer relative flex flex-col bg-neutral-950 border border-neutral-900 hover:border-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-xl overflow-hidden transition-colors"
     >
       {/* Thumbnail */}
       <div className="relative w-full overflow-hidden bg-black flex items-center justify-center aspect-video">
@@ -125,6 +158,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                 onToggleNdiPlaylist(video);
               }}
               title={isInNdiPlaylist ? 'Remover da fila OBS' : 'Adicionar à fila OBS'}
+              aria-label={isInNdiPlaylist ? 'Remover da fila OBS' : 'Adicionar à fila OBS'}
               className={`cursor-pointer p-1.5 rounded-md transition-all ${
                 isInNdiPlaylist
                   ? 'bg-white text-black'
@@ -139,6 +173,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             type="button"
             onClick={(e) => onToggleFavorite(video.id, e)}
             title={isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
+            aria-label={isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
             className={`cursor-pointer p-1.5 rounded-md transition-all ${
               isFavorite
                 ? 'bg-white text-black'
@@ -177,6 +212,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               type="button"
               onClick={handleDownload}
               title="Baixar"
+              aria-label="Baixar vídeo"
               className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
@@ -185,6 +221,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               type="button"
               onClick={handleCopyLink}
               title={copied ? 'Link copiado' : 'Copiar link'}
+              aria-label={copied ? 'Link copiado' : 'Copiar link'}
               className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5" />}
@@ -193,6 +230,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               type="button"
               onClick={handleDriveView}
               title="Abrir no Drive"
+              aria-label="Abrir no Drive"
               className="cursor-pointer p-1 rounded text-neutral-500 hover:text-white hover:bg-neutral-900 transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />

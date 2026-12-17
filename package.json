@@ -10,11 +10,12 @@
     "build": "npm run build:frontend && npm run build:backend",
     "build:frontend": "vite build",
     "build:backend": "tsc -p backend/tsconfig.json",
-    "start": "node dist/backend/index.js",
+    "start": "node -e \"process.env.NODE_ENV='production'; import('./dist/backend/index.js')\"",
     "clean": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\"",
     "lint": "tsc --noEmit && tsc -p backend/tsconfig.json --noEmit",
     "pipeline": "tsx scripts/run-pipeline.ts",
-    "test:pipeline": "tsx tests/videoPipeline.test.ts"
+    "test:pipeline": "tsx tests/videoPipeline.test.ts",
+    "test:audit": "tsx --test tests/audit/unit-classifiers-ml.test.ts tests/audit/db-integrity-concurrency.test.ts tests/audit/live-env-probe.test.ts"
   },
   "dependencies": {
     "better-auth": "^1.7.30",

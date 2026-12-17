@@ -13,18 +13,45 @@ import { resourceGuard } from '../runtime/resourceGuard.js';
 import { eventBus } from '../runtime/eventBus.js';
 
 const MAX_CACHED_THUMBS = 1500;
+const MAX_THUMB_BYTES = 5 * 1024 * 1024;
 const THUMB_BUCKETS = [480, 640, 960, 1200] as const;
+const VALID_RANGE_RE = /^bytes=\d*-\d*(,\s*\d*-\d*)*$/i;
 
 if (!fs.existsSync(THUMB_CACHE_DIR)) {
   fs.mkdirSync(THUMB_CACHE_DIR, { recursive: true });
 }
 
 let writesSincePrune = 0;
+let isPruningThumbs = false;
+
+function detectImageContentType(buf: Buffer): string {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return 'image/webp';
+}
 
 async function pruneThumbCacheIfNeeded() {
   writesSincePrune += 1;
-  if (writesSincePrune < 50) return;
+  if (writesSincePrune < 50 || isPruningThumbs) return;
   writesSincePrune = 0;
+  isPruningThumbs = true;
 
   try {
     const entries = await fsp.readdir(THUMB_CACHE_DIR);
@@ -46,6 +73,8 @@ async function pruneThumbCacheIfNeeded() {
     await Promise.all(toRemove.map((f) => fsp.unlink(f.full).catch(() => {})));
   } catch {
     // Non-fatal
+  } finally {
+    isPruningThumbs = false;
   }
 }
 
@@ -76,6 +105,12 @@ export async function streamVideoFromDrive(opts: {
     return;
   }
 
+  const rawRange = req.headers.range ? String(req.headers.range).trim() : '';
+  if (rawRange && !VALID_RANGE_RE.test(rawRange)) {
+    res.status(416).json({ error: 'Cabeçalho Range inválido.' });
+    return;
+  }
+
   const abortController = new AbortController();
   const onClose = () => abortController.abort();
   req.on('close', onClose);
@@ -90,18 +125,20 @@ export async function streamVideoFromDrive(opts: {
         Authorization: `Bearer ${token}`,
         Accept: '*/*',
       };
-      if (req.headers.range) {
-        headers.Range = String(req.headers.range);
+      if (rawRange) {
+        headers.Range = rawRange;
       }
       return fetch(driveUrl, { headers, signal: abortController.signal });
     };
 
     let driveRes = await fetchUpstream(false);
     if (driveRes.status === 401) {
+      await driveRes.body?.cancel().catch(() => {});
       driveRes = await fetchUpstream(true);
     }
 
     if (!driveRes.ok && driveRes.status !== 206) {
+      await driveRes.body?.cancel().catch(() => {});
       logger.warn('Google Drive media stream returned error', {
         status: driveRes.status,
         videoId,
@@ -217,7 +254,7 @@ export async function serveVideoThumbnail(opts: {
   // 1. Try disk cache first
   try {
     const buf = await fsp.readFile(cachePath);
-    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Content-Type', detectImageContentType(buf));
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'private, max-age=86400, stale-while-revalidate=604800');
     res.send(buf);
@@ -298,11 +335,27 @@ export async function serveVideoThumbnail(opts: {
     return;
   }
 
+  const declaredLen = Number(imgRes.headers.get('content-length') || 0);
+  if (declaredLen > MAX_THUMB_BYTES) {
+    await imgRes.body?.cancel().catch(() => {});
+    res.status(413).end();
+    return;
+  }
+
   const contentType = imgRes.headers.get('content-type') || 'image/webp';
   const arrayBuf = await imgRes.arrayBuffer();
   const buffer = Buffer.from(arrayBuf);
+  if (buffer.length > MAX_THUMB_BYTES) {
+    res.status(413).end();
+    return;
+  }
 
-  fsp.writeFile(cachePath, buffer).then(() => pruneThumbCacheIfNeeded()).catch(() => {});
+  const tmpCachePath = `${cachePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fsp
+    .writeFile(tmpCachePath, buffer)
+    .then(() => fsp.rename(tmpCachePath, cachePath))
+    .then(() => pruneThumbCacheIfNeeded())
+    .catch(() => fsp.unlink(tmpCachePath).catch(() => {}));
 
   res.setHeader('Content-Type', contentType);
   res.setHeader('ETag', etag);
@@ -324,6 +377,8 @@ export function isThumbnailCached(ownerUserId: string, videoId: string, width = 
 }
 
 export async function pruneThumbCache(): Promise<number> {
+  if (isPruningThumbs) return 0;
+  isPruningThumbs = true;
   try {
     const entries = await fsp.readdir(THUMB_CACHE_DIR);
     if (entries.length <= MAX_CACHED_THUMBS) return 0;
@@ -345,6 +400,8 @@ export async function pruneThumbCache(): Promise<number> {
     return toRemove.length;
   } catch {
     return 0;
+  } finally {
+    isPruningThumbs = false;
   }
 }
 

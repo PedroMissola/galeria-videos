@@ -1,20 +1,55 @@
-import { Router } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { Router, type NextFunction, type Response } from 'express';
+import { requireAdmin, requireAuth, type AuthedRequest } from '../auth/auth.js';
 import { DB_PATH, DB_WAL_PATH } from '../config/paths.js';
 import { db } from '../database/db.js';
 import { getDatabaseHealthSnapshot } from '../database/enterpriseSchema.js';
 import { ioCoordinator } from '../database/ioCoordinator.js';
+import { userRateLimit } from '../middlewares/rateLimit.js';
 import { resourceGuard } from '../runtime/resourceGuard.js';
 
 const router = Router();
+
+function extractHealthToken(req: AuthedRequest): string {
+  const headerToken = req.headers['x-health-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return '';
+}
+
+function requireHealthDeepAccess(req: AuthedRequest, res: Response, next: NextFunction) {
+  const configuredToken = process.env.HEALTH_CHECK_TOKEN?.trim();
+  const providedToken = extractHealthToken(req);
+
+  if (configuredToken && providedToken) {
+    const a = Buffer.from(providedToken);
+    const b = Buffer.from(configuredToken);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return next();
+    }
+    return res.status(403).json({ error: 'Token de health check inválido.', code: 'FORBIDDEN' });
+  }
+
+  return requireAuth(req, res, () => {
+    userRateLimit(req, res, () => {
+      requireAdmin(req, res, next);
+    });
+  });
+}
 
 // GET /api/health — shallow health check
 router.get('/', (_req, res) => {
   res.json({ ok: true, uptime: Math.floor(process.uptime()) });
 });
 
-// GET /api/health/deep — deep health check with DB metrics and latency
-router.get('/deep', async (_req, res) => {
+// GET /api/health/deep — deep health check with DB metrics and latency (admin or dedicated token)
+router.get('/deep', requireHealthDeepAccess, async (_req, res) => {
   const dbPath = DB_PATH;
   const walPath = DB_WAL_PATH;
 

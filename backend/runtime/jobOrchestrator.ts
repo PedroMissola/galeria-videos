@@ -89,6 +89,7 @@ class JobOrchestrator {
   private readonly pausedPools = new Set<WorkerPoolName>();
   private readonly runningCounts: Record<WorkerPoolName, number> = { io: 0, cpu: 0, db: 0 };
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly activePromises = new Set<Promise<void>>();
 
   start(): void {
     if (this.isStarted) return;
@@ -116,6 +117,15 @@ class JobOrchestrator {
     }
     this.activeControllers.clear();
     cpuPool.terminate();
+  }
+
+  async stopAndWait(timeoutMs = 5000): Promise<void> {
+    this.stop();
+    if (this.activePromises.size === 0) return;
+    await Promise.race([
+      Promise.allSettled(Array.from(this.activePromises)),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
   }
 
   pausePool(pool: WorkerPoolName): void {
@@ -194,10 +204,14 @@ class JobOrchestrator {
     return created;
   }
 
-  cancelJob(userId: string, jobId: string): boolean {
-    const row = db
-      .prepare('SELECT * FROM background_jobs WHERE id = ? AND user_id = ? LIMIT 1')
-      .get(jobId, userId) as BackgroundJobRow | undefined;
+  cancelJob(userId: string, jobId: string, isAdmin = false): boolean {
+    const row = isAdmin
+      ? (db
+          .prepare('SELECT * FROM background_jobs WHERE id = ? AND (user_id = ? OR user_id IS NULL) LIMIT 1')
+          .get(jobId, userId) as BackgroundJobRow | undefined)
+      : (db
+          .prepare('SELECT * FROM background_jobs WHERE id = ? AND user_id = ? LIMIT 1')
+          .get(jobId, userId) as BackgroundJobRow | undefined);
 
     if (!row || !['queued', 'running'].includes(row.status)) {
       return false;
@@ -209,14 +223,16 @@ class JobOrchestrator {
     db.prepare(
       `UPDATE background_jobs
        SET status = 'cancelled', finished_at = unixepoch(), error_message = 'Cancelado pelo usuário', updated_at = unixepoch()
-       WHERE id = ?`,
+       WHERE id = ? AND status IN ('queued', 'running')`,
     ).run(jobId);
 
-    eventBus.emitToUser(userId, 'job:status', {
-      jobId,
-      type: row.type,
-      status: 'cancelled',
-    });
+    if (row.user_id) {
+      eventBus.emitToUser(row.user_id, 'job:status', {
+        jobId,
+        type: row.type,
+        status: 'cancelled',
+      });
+    }
     return true;
   }
 
@@ -224,7 +240,10 @@ class JobOrchestrator {
     const info = db
       .prepare(
         `UPDATE background_jobs
-         SET status = 'queued', run_after = unixepoch(), updated_at = unixepoch()
+         SET status = 'queued',
+             attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+             run_after = unixepoch(),
+             updated_at = unixepoch()
          WHERE status = 'running'`,
       )
       .run();
@@ -465,16 +484,18 @@ class JobOrchestrator {
       });
     }
 
-    (async () => {
+    const runPromise = (async () => {
       try {
         const result = await this.executeJob(job, controller.signal);
-        db.prepare(
-          `UPDATE background_jobs
-           SET status = 'completed', result_json = ?, finished_at = unixepoch(), updated_at = unixepoch()
-           WHERE id = ?`,
-        ).run(result ? JSON.stringify(result) : null, job.id);
+        const updInfo = db
+          .prepare(
+            `UPDATE background_jobs
+             SET status = 'completed', result_json = ?, finished_at = unixepoch(), updated_at = unixepoch()
+             WHERE id = ? AND status = 'running'`,
+          )
+          .run(result ? JSON.stringify(result) : null, job.id);
 
-        if (job.user_id) {
+        if (job.user_id && updInfo.changes > 0) {
           eventBus.emitToUser(job.user_id, 'job:status', {
             jobId: job.id,
             type: job.type,
@@ -488,7 +509,7 @@ class JobOrchestrator {
           db.prepare(
             `UPDATE background_jobs
              SET status = 'cancelled', finished_at = unixepoch(), error_message = 'Cancelado', updated_at = unixepoch()
-             WHERE id = ?`,
+             WHERE id = ? AND status = 'running'`,
           ).run(job.id);
         } else {
           const fresh = db
@@ -503,13 +524,13 @@ class JobOrchestrator {
             db.prepare(
               `UPDATE background_jobs
                SET status = 'queued', run_after = unixepoch() + ?, error_message = ?, updated_at = unixepoch()
-               WHERE id = ?`,
+               WHERE id = ? AND status = 'running'`,
             ).run(backoffSec, err?.message || 'Erro transitório', job.id);
           } else {
             db.prepare(
               `UPDATE background_jobs
                SET status = 'failed', finished_at = unixepoch(), error_message = ?, updated_at = unixepoch()
-               WHERE id = ?`,
+               WHERE id = ? AND status = 'running'`,
             ).run(err?.message || 'Falha definitiva no job', job.id);
 
             if (job.user_id) {
@@ -528,6 +549,11 @@ class JobOrchestrator {
         setImmediate(() => this.dispatchAvailable());
       }
     })();
+
+    this.activePromises.add(runPromise);
+    runPromise.finally(() => {
+      this.activePromises.delete(runPromise);
+    });
   }
 
   private async executeJob(job: BackgroundJobRow, signal: AbortSignal): Promise<Record<string, unknown> | null> {
@@ -624,7 +650,8 @@ class JobOrchestrator {
         let sgdClf: OnlineSGDClassifier | null = null;
         try {
           if (fs.existsSync(ML_MODEL_PATH)) {
-            mlModel = JSON.parse(fs.readFileSync(ML_MODEL_PATH, 'utf8')) as PersistedMlModel;
+            const rawModel = await fsp.readFile(ML_MODEL_PATH, 'utf8');
+            mlModel = JSON.parse(rawModel) as PersistedMlModel;
             sgdClf = OnlineSGDClassifier.fromJSON(mlModel.layerB_sgd);
           }
         } catch {}
@@ -634,53 +661,72 @@ class JobOrchestrator {
           const slice = rows.slice(i, i + CHUNK);
           const classified = await cpuPool.classifyBatch(slice);
 
+          // Pre-compute ML inference outside SQLite write transaction
+          const preparedBatch = classified.map((item) => {
+            const { clean_name, theme_stem } = normalizeVideoName(item.meta.nomeArquivo);
+            const fam = mlModel
+              ? predictFamilyFromModel(theme_stem, mlModel.layerA)
+              : { family: item.meta.categoriaAgrupamento, subfamily: 'Principal' };
+            const funcCat = sgdClf
+              ? sgdClf.predict(`${clean_name} ${theme_stem}`).label
+              : bootstrapFunctionalCategory(item.meta.nomeArquivo, clean_name);
+            const { colors, modifiers } = extractColorsAndModifiers(clean_name);
+            const lang = detectLanguage(item.meta.nomeArquivo, clean_name);
+            const isCorrupted =
+              item.specs.isCorrupted || item.specs.width <= 0 || item.specs.height <= 0;
+            const realFormatLabel =
+              item.specs.formatKey === 'TRIPLE_ULTRAWIDE'
+                ? 'Triple Ultrawide'
+                : item.specs.formatKey === 'SUPER_ULTRAWIDE'
+                  ? 'Super Ultrawide'
+                  : item.specs.formatKey === 'ULTRAWIDE'
+                    ? 'Ultrawide'
+                    : 'Normal 16:9';
+            const mismatch = isCorrupted
+              ? { diverged: false }
+              : detectNameFormatMismatch(
+                  item.meta.nomeArquivo,
+                  realFormatLabel,
+                  item.specs.resolutionKey === '4K' ? '4K' : '1080p',
+                  item.specs.width,
+                  item.specs.height,
+                );
+
+            const enrichedTags = Array.from(
+              new Set([
+                ...item.meta.tagsExtraidas,
+                ...colors,
+                ...modifiers,
+                fam.family,
+                ...(fam.subfamily !== 'Principal' ? [fam.subfamily] : []),
+              ]),
+            );
+
+            return {
+              item,
+              clean_name,
+              theme_stem,
+              fam,
+              funcCat,
+              colorsJson: JSON.stringify(colors),
+              modifiersJson: JSON.stringify(modifiers),
+              lang,
+              isCorrupted,
+              mismatchDiverged: mismatch.diverged,
+              tagsJson: JSON.stringify(enrichedTags),
+              classifiedTagsJson: JSON.stringify(item.meta.tagsClassificadas),
+            };
+          });
+
           await ioCoordinator.writeInChunks(
             'semantic-classify',
-            classified,
+            preparedBatch,
             100,
             (writeSlice, _writer, stmt) => {
               const updVideo = stmt(SQL_UP_VIDEO);
               const updMeta = stmt(SQL_UP_META);
-              for (const item of writeSlice) {
-                const { clean_name, theme_stem } = normalizeVideoName(item.meta.nomeArquivo);
-                const fam = mlModel
-                  ? predictFamilyFromModel(theme_stem, mlModel.layerA)
-                  : { family: item.meta.categoriaAgrupamento, subfamily: 'Principal' };
-                const funcCat = sgdClf
-                  ? sgdClf.predict(`${clean_name} ${theme_stem}`).label
-                  : bootstrapFunctionalCategory(item.meta.nomeArquivo, clean_name);
-                const { colors, modifiers } = extractColorsAndModifiers(clean_name);
-                const lang = detectLanguage(item.meta.nomeArquivo, clean_name);
-                const isCorrupted = item.specs.isCorrupted || item.specs.width <= 0 || item.specs.height <= 0;
-                const realFormatLabel =
-                  item.specs.formatKey === 'TRIPLE_ULTRAWIDE'
-                    ? 'Triple Ultrawide'
-                    : item.specs.formatKey === 'SUPER_ULTRAWIDE'
-                      ? 'Super Ultrawide'
-                      : item.specs.formatKey === 'ULTRAWIDE'
-                        ? 'Ultrawide'
-                        : 'Normal 16:9';
-                const mismatch = isCorrupted
-                  ? { diverged: false }
-                  : detectNameFormatMismatch(
-                      item.meta.nomeArquivo,
-                      realFormatLabel,
-                      item.specs.resolutionKey === '4K' ? '4K' : '1080p',
-                      item.specs.width,
-                      item.specs.height,
-                    );
-
-                const enrichedTags = Array.from(
-                  new Set([
-                    ...item.meta.tagsExtraidas,
-                    ...colors,
-                    ...modifiers,
-                    fam.family,
-                    ...(fam.subfamily !== 'Principal' ? [fam.subfamily] : []),
-                  ]),
-                );
-                const tagsJson = JSON.stringify(enrichedTags);
-
+              for (const row of writeSlice) {
+                const { item, clean_name, theme_stem, fam, funcCat, colorsJson, modifiersJson, lang, isCorrupted, mismatchDiverged, tagsJson, classifiedTagsJson } = row;
                 updVideo.run(
                   item.specs.formatKey,
                   item.specs.formatKey,
@@ -705,11 +751,11 @@ class JobOrchestrator {
                   fam.family,
                   fam.subfamily,
                   funcCat,
-                  JSON.stringify(colors),
-                  JSON.stringify(modifiers),
+                  colorsJson,
+                  modifiersJson,
                   lang,
                   isCorrupted ? 'corrupted' : 'valid',
-                  mismatch.diverged ? 1 : 0,
+                  mismatchDiverged ? 1 : 0,
                   job.user_id,
                   item.id,
                 );
@@ -720,7 +766,7 @@ class JobOrchestrator {
                   fam.family || item.meta.nomePrincipal,
                   item.specs.formatKey,
                   tagsJson,
-                  JSON.stringify(item.meta.tagsClassificadas),
+                  classifiedTagsJson,
                   funcCat,
                   item.meta.extensao,
                   item.meta.prefixo,
@@ -877,7 +923,14 @@ class JobOrchestrator {
           const backupPath = path.join(backupsDir, `gallery-${today}.db`);
           if (!fs.existsSync(backupPath)) {
             const bkStart = performance.now();
-            await db.backup(backupPath);
+            const tmpBackupPath = `${backupPath}.${process.pid}.tmp`;
+            try {
+              await db.backup(tmpBackupPath);
+              await fsp.rename(tmpBackupPath, backupPath);
+            } catch (bkWriteErr) {
+              await fsp.unlink(tmpBackupPath).catch(() => {});
+              throw bkWriteErr;
+            }
             backupCreated = `gallery-${today}.db`;
 
             const files = (await fsp.readdir(backupsDir))

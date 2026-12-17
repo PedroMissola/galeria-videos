@@ -63,9 +63,8 @@ async function main() {
   // 1. Apply schema migrations (adds ML columns, indexes, views, triggers)
   migrate();
 
-  // 2. Clear thumbnail disk cache & derived pipeline metadata table
+  // 2. Clear thumbnail disk cache (metadata is refreshed after ML pipeline completes)
   const clearedThumbEntries = clearThumbnailCacheDir();
-  const clearedMetaRows = db.prepare('DELETE FROM video_pipeline_metadata').run().changes;
 
   // 3. Load all videos from SQLite
   const dbRows = db
@@ -164,6 +163,7 @@ async function main() {
 
   // 5. Persist ML artifacts
   if (!fs.existsSync(ML_DIR)) fs.mkdirSync(ML_DIR, { recursive: true });
+  const clearedMetaRows = db.prepare('DELETE FROM video_pipeline_metadata').run().changes;
   const persistedModel: PersistedMlModel = {
     version: 1,
     trained_at: new Date().toISOString(),

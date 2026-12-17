@@ -14,6 +14,7 @@ import {
   bootstrapFunctionalCategory,
   detectLanguage,
   extractColorsAndModifiers,
+  OnlineSGDClassifier,
   trainLayerBClassifier,
 } from '../backend/ml/layerB_classifier.js';
 import { HybridSearchEngine, type CatalogVideoRecord } from '../backend/ml/layerC_search.js';
@@ -33,18 +34,19 @@ function main() {
   const preprocessed = preprocessInventory(rawItems);
 
   // 2. Layer A: TF-IDF (Word + Char N-grams) + Agglomerative Hierarchical Clustering
-  const { assignments, model: layerAModel } = fitHierarchicalFamilies(preprocessed);
+  const { assignments, assignmentsByIndex, model: layerAModel } = fitHierarchicalFamilies(preprocessed);
 
   // 3. Layer B: OnlineSGDClassifier + Fuzzy + Multi-dimensional labeling
   const sgdClassifier = trainLayerBClassifier(preprocessed);
 
   let sgdMatchesBootstrap = 0;
   const catalogVideos: CatalogVideoRecord[] = preprocessed.map((v, idx) => {
-    const fam = assignments.get(v.raw_name) ?? {
-      family: 'Outros',
-      subfamily: 'Principal',
-      similarity: 0,
-    };
+    const fam = assignmentsByIndex[idx] ??
+      assignments.get(v.raw_name) ?? {
+        family: 'Outros',
+        subfamily: 'Principal',
+        similarity: 0,
+      };
     const ruleCat = bootstrapFunctionalCategory(v.raw_name, v.clean_name);
     const sgdPred = sgdClassifier.predict(`${v.clean_name} ${v.theme_stem}`);
     if (sgdPred.label === ruleCat) sgdMatchesBootstrap += 1;
@@ -89,13 +91,14 @@ function main() {
     };
   });
 
-  // Validate incremental partial_fit (human-in-the-loop)
-  const stepsBefore = sgdClassifier.stepCount;
-  sgdClassifier.partialFit(
+  // Validate incremental partial_fit (human-in-the-loop) on a clone so production model stays clean
+  const sgdClone = OnlineSGDClassifier.fromJSON(JSON.parse(JSON.stringify(sgdClassifier.toJSON())));
+  const stepsBefore = sgdClone.stepCount;
+  sgdClone.partialFit(
     [{ text: 'Christmas Metal Curtains Red', label: 'Backgrounds / Loops Visuais' }],
     1,
   );
-  const stepsAfter = sgdClassifier.stepCount;
+  const stepsAfter = sgdClone.stepCount;
 
   // Build audit summary
   const familiesSet = new Set<string>();

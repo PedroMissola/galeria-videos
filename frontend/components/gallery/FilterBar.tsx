@@ -81,12 +81,15 @@ export const FilterBar: React.FC<FilterBarProps> = ({
     { id: 'all', label: 'Todos' },
     { id: '1080P', label: '1080p' },
     { id: '4K', label: '4K' },
+    { id: '1440P', label: '1440p' },
+    { id: '720P', label: '720p' },
     { id: 'ULTRAWIDE', label: '21:9' },
     { id: 'SUPER_ULTRAWIDE', label: '32:9' },
     { id: 'TRIPLE_ULTRAWIDE', label: '48:9' },
     { id: '9:16', label: '9:16' },
     { id: '1:1', label: '1:1' },
     { id: '4:3', label: '4:3' },
+    { id: 'CORRUPTED', label: 'Corrompidos' },
   ];
 
   const visibleResolutions = resolutions.filter(

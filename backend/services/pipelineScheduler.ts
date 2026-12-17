@@ -5,7 +5,6 @@ import { runCorpusEnhancement, type CorpusEnhancementResult } from './videoClass
 
 let nextRunTimer: NodeJS.Timeout | null = null;
 let nextScheduledDate: Date | null = null;
-let isJobRunning = false;
 
 /**
  * Calcula a próxima data e hora para as 00:00:00 (meia-noite) no horário local
@@ -58,9 +57,25 @@ export function getPipelineSchedulerStatus() {
     LIMIT 5
   `).all() as any[];
 
+  const activeRow = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM background_jobs
+       WHERE type = 'semantic-classify' AND status = 'running'`,
+    )
+    .get() as { c: number } | undefined;
+
+  let parsedSummary: any = null;
+  if (lastRunRow?.summary_json) {
+    try {
+      parsedSummary = JSON.parse(lastRunRow.summary_json);
+    } catch {
+      parsedSummary = null;
+    }
+  }
+
   return {
     isActive: nextRunTimer !== null,
-    isJobRunning,
+    isJobRunning: (activeRow?.c ?? 0) > 0,
     scheduledCron: '00:00 (todas as noites)',
     nextScheduledRun: nextScheduledDate ? nextScheduledDate.toISOString() : null,
     timeUntilNextRunMs: timeRemainingMs,
@@ -77,7 +92,7 @@ export function getPipelineSchedulerStatus() {
           clustersCount: lastRunRow.clusters_count,
           topNamesCount: lastRunRow.top_names_count,
           durationMs: lastRunRow.duration_ms,
-          summary: lastRunRow.summary_json ? JSON.parse(lastRunRow.summary_json) : null,
+          summary: parsedSummary,
         }
       : null,
     recentHistory: historyRows.map((h) => ({

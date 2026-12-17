@@ -12,6 +12,23 @@ import { jobOrchestrator } from '../runtime/jobOrchestrator.js';
 import type { DriveFolder } from '../types/index.js';
 
 const BATCH_SIZE = 100;
+const DRIVE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function assertValidDriveId(id: string, label = 'folderId'): string {
+  const trimmed = String(id || '').trim();
+  if (!DRIVE_ID_RE.test(trimmed)) {
+    throw new Error(`${label} inválido`);
+  }
+  return trimmed;
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function escapeSqlLike(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+}
 
 interface ScanJobRow {
   id: string;
@@ -246,7 +263,7 @@ function refreshSubfolderVideoCounts(userId: string) {
 
 async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
   const userId = job.user_id;
-  const rootFolderId = job.root_folder_id;
+  const rootFolderId = assertValidDriveId(job.root_folder_id, 'rootFolderId');
 
   updateJob(job.id, { phase: 'discovering_folders' });
 
@@ -303,7 +320,9 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
   while (queue.length > 0) {
     if (signal.aborted) throw new Error('AbortError');
     const batch = queue.splice(0, 15);
-    const parentQueries = batch.map((id) => `'${id}' in parents`).join(' or ');
+    const parentQueries = batch
+      .map((id) => `'${escapeDriveQueryValue(assertValidDriveId(id, 'folderId'))}' in parents`)
+      .join(' or ');
     const query = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and (${parentQueries})`;
 
     let pageToken: string | undefined;
@@ -323,7 +342,7 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
 
       const discoveredBatch: DriveFolder[] = [];
       for (const item of data.files || []) {
-        if (folderMap.has(item.id)) continue;
+        if (!DRIVE_ID_RE.test(item.id) || folderMap.has(item.id)) continue;
         const parentId = item.parents?.[0];
         const parentFolder = parentId ? folderMap.get(parentId) : undefined;
         const fullPath = `${parentFolder ? parentFolder.path : rootName} / ${item.name}`;
@@ -366,7 +385,9 @@ async function runFullScan(job: ScanJobRow, signal: AbortSignal) {
   const upsertedIds: string[] = [];
 
   await poolAll(folderChunks, 3, async (chunk) => {
-    const parentQueries = chunk.map((id) => `'${id}' in parents`).join(' or ');
+    const parentQueries = chunk
+      .map((id) => `'${escapeDriveQueryValue(assertValidDriveId(id, 'folderId'))}' in parents`)
+      .join(' or ');
     const query = `mimeType contains 'video/' and trashed = false and (${parentQueries})`;
     let pageToken: string | undefined;
 
@@ -480,7 +501,9 @@ async function discoverAndIndexSubtree(opts: {
   while (queue.length > 0) {
     if (signal.aborted) throw new Error('AbortError');
     const batch = queue.splice(0, 15);
-    const parentQueries = batch.map((id) => `'${id}' in parents`).join(' or ');
+    const parentQueries = batch
+      .map((id) => `'${escapeDriveQueryValue(assertValidDriveId(id, 'folderId'))}' in parents`)
+      .join(' or ');
     const query = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and (${parentQueries})`;
 
     let pageToken: string | undefined;
@@ -500,7 +523,7 @@ async function discoverAndIndexSubtree(opts: {
 
       const batchFolders: DriveFolder[] = [];
       for (const item of data.files || []) {
-        if (folderMap.has(item.id)) continue;
+        if (!DRIVE_ID_RE.test(item.id) || folderMap.has(item.id)) continue;
         const parentId = item.parents?.[0];
         const parentFolder = parentId ? folderMap.get(parentId) : undefined;
         const fullPath = `${parentFolder ? parentFolder.path : startFolder.path} / ${item.name}`;
@@ -530,7 +553,9 @@ async function discoverAndIndexSubtree(opts: {
   }
 
   await poolAll(chunks, 3, async (chunk) => {
-    const parentQueries = chunk.map((id) => `'${id}' in parents`).join(' or ');
+    const parentQueries = chunk
+      .map((id) => `'${escapeDriveQueryValue(assertValidDriveId(id, 'folderId'))}' in parents`)
+      .join(' or ');
     const query = `mimeType contains 'video/' and trashed = false and (${parentQueries})`;
     let pageToken: string | undefined;
 
@@ -573,7 +598,7 @@ async function discoverAndIndexSubtree(opts: {
 
 async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
   const userId = job.user_id;
-  const rootFolderId = job.root_folder_id;
+  const rootFolderId = assertValidDriveId(job.root_folder_id, 'rootFolderId');
 
   const syncState = db
     .prepare('SELECT * FROM drive_sync_state WHERE user_id = ?')
@@ -624,23 +649,42 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
   while (pageToken) {
     if (signal.aborted) throw new Error('AbortError');
 
-    const data: {
+    let data: {
       nextPageToken?: string;
       newStartPageToken?: string;
       changes?: Array<{ fileId: string; removed?: boolean; file?: any }>;
-    } = await driveApiJson({
-      userId,
-      path: `/changes?pageToken=${encodeURIComponent(
-        pageToken,
-      )}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=${encodeURIComponent(fields)}`,
-      signal,
-    });
+    };
+    try {
+      data = await driveApiJson({
+        userId,
+        path: `/changes?pageToken=${encodeURIComponent(
+          pageToken,
+        )}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=${encodeURIComponent(fields)}`,
+        signal,
+      });
+    } catch (err: any) {
+      if (err?.status === 410) {
+        logger.warn('Google Drive change token expired (410 Gone); falling back to full scan', {
+          userId,
+          jobId: job.id,
+        });
+        db.prepare(
+          'UPDATE drive_sync_state SET start_page_token = NULL, updated_at = unixepoch() WHERE user_id = ?',
+        ).run(userId);
+        updateJob(job.id, { mode: 'full', phase: 'fallback_full_scan' });
+        return await runFullScan({ ...job, mode: 'full' }, signal);
+      }
+      throw err;
+    }
 
     const changes = data.changes || [];
     const videosToUpsert: Array<{ file: any; folderId: string; folderName: string; folderPath: string }> = [];
     const idsToDelete: string[] = [];
     const newlyAddedFolders: DriveFolder[] = [];
+    const folderChanges: any[] = [];
+    const videoChanges: any[] = [];
 
+    // Phase 1: Removed / trashed items and classify remaining changes (folders before videos)
     for (const ch of changes) {
       const file = ch.file;
       const isRemoved = ch.removed || !file || file.trashed;
@@ -649,16 +693,17 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
         idsToDelete.push(ch.fileId);
         if (folderMap.has(ch.fileId) && ch.fileId !== rootFolderId) {
           const removedFolder = folderMap.get(ch.fileId)!;
+          const likePrefix = `${escapeSqlLike(removedFolder.path)} / %`;
           folderMap.delete(ch.fileId);
           db.transaction(() => {
-            db.prepare('DELETE FROM subfolders WHERE user_id = ? AND (id = ? OR path LIKE ?)').run(
-              userId,
-              ch.fileId,
-              `${removedFolder.path} / %`,
-            );
+            db.prepare(
+              "DELETE FROM subfolders WHERE user_id = ? AND (id = ? OR path LIKE ? ESCAPE '\\')",
+            ).run(userId, ch.fileId, likePrefix);
             const delV = db
-              .prepare('DELETE FROM videos WHERE user_id = ? AND (folder_id = ? OR folder_path LIKE ?)')
-              .run(userId, ch.fileId, `${removedFolder.path} / %`);
+              .prepare(
+                "DELETE FROM videos WHERE user_id = ? AND (folder_id = ? OR folder_path LIKE ? ESCAPE '\\')",
+              )
+              .run(userId, ch.fileId, likePrefix);
             videosDeleted += delV.changes;
           })();
           for (const [fId, fVal] of folderMap.entries()) {
@@ -670,92 +715,120 @@ async function runIncrementalScan(job: ScanJobRow, signal: AbortSignal) {
         continue;
       }
 
-      const parentId = file.parents?.[0];
-      const parentFolder = parentId ? folderMap.get(parentId) : undefined;
-
       if (file.mimeType === 'application/vnd.google-apps.folder') {
-        if (parentFolder) {
-          const existingFolder = folderMap.get(file.id);
-          const fullPath = `${parentFolder.path} / ${file.name}`;
-          const folderObj: DriveFolder = { id: file.id, name: file.name, parentId, path: fullPath };
-          folderMap.set(file.id, folderObj);
-          upsertFolder.run(userId, file.id, file.name, parentId ?? null, fullPath, job.id);
+        folderChanges.push(file);
+      } else if (typeof file.mimeType === 'string' && file.mimeType.startsWith('video/')) {
+        videoChanges.push(file);
+      }
+    }
 
-          if (!existingFolder) {
-            // New or moved-in folder: discover any pre-existing subfolders & videos inside it
-            newlyAddedFolders.push(folderObj);
-          } else if (existingFolder.path !== fullPath || existingFolder.name !== file.name) {
-            // Propagate folder rename/move to descendant subfolders and videos
-            const oldPath = existingFolder.path;
-            const oldPrefix = `${oldPath} / `;
-            const newPrefix = `${fullPath} / `;
+    // Phase 2: Process folders first (iteratively so child folders in the same page resolve parents created earlier on the page)
+    let pendingFolders = folderChanges;
+    while (pendingFolders.length > 0) {
+      const deferred: any[] = [];
+      let progressed = false;
 
+      for (const file of pendingFolders) {
+        const parentId = file.parents?.[0];
+        const parentFolder = parentId ? folderMap.get(parentId) : undefined;
+
+        if (!parentFolder) {
+          deferred.push(file);
+          continue;
+        }
+
+        progressed = true;
+        const existingFolder = folderMap.get(file.id);
+        const fullPath = `${parentFolder.path} / ${file.name}`;
+        const folderObj: DriveFolder = { id: file.id, name: file.name, parentId, path: fullPath };
+        folderMap.set(file.id, folderObj);
+        upsertFolder.run(userId, file.id, file.name, parentId ?? null, fullPath, job.id);
+
+        if (!existingFolder) {
+          newlyAddedFolders.push(folderObj);
+        } else if (existingFolder.path !== fullPath || existingFolder.name !== file.name) {
+          const oldPath = existingFolder.path;
+          const oldPrefix = `${oldPath} / `;
+          const newPrefix = `${fullPath} / `;
+          const oldLikePrefix = `${escapeSqlLike(oldPrefix)}%`;
+
+          db.transaction(() => {
+            db.prepare(
+              `UPDATE subfolders
+               SET path = ? || SUBSTR(path, ?)
+               WHERE user_id = ? AND path LIKE ? ESCAPE '\\'`,
+            ).run(newPrefix, oldPrefix.length + 1, userId, oldLikePrefix);
+
+            db.prepare(
+              `UPDATE videos
+               SET folder_name = ?, folder_path = ?
+               WHERE user_id = ? AND folder_id = ?`,
+            ).run(file.name, fullPath, userId, file.id);
+
+            db.prepare(
+              `UPDATE videos
+               SET folder_path = ? || SUBSTR(folder_path, ?)
+               WHERE user_id = ? AND folder_path LIKE ? ESCAPE '\\'`,
+            ).run(newPrefix, oldPrefix.length + 1, userId, oldLikePrefix);
+          })();
+
+          for (const [fId, fVal] of folderMap.entries()) {
+            if (fVal.path.startsWith(oldPrefix)) {
+              folderMap.set(fId, {
+                ...fVal,
+                path: `${newPrefix}${fVal.path.slice(oldPrefix.length)}`,
+              });
+            }
+          }
+        }
+      }
+
+      if (!progressed) {
+        // Remaining folders have no parent in folderMap -> moved outside tracked root tree
+        for (const file of deferred) {
+          if (folderMap.has(file.id) && file.id !== rootFolderId) {
+            const movedOut = folderMap.get(file.id)!;
+            const movedLikePrefix = `${escapeSqlLike(movedOut.path)} / %`;
+            folderMap.delete(file.id);
             db.transaction(() => {
               db.prepare(
-                `UPDATE subfolders
-                 SET path = ? || SUBSTR(path, ?)
-                 WHERE user_id = ? AND path LIKE ?`,
-              ).run(newPrefix, oldPrefix.length + 1, userId, `${oldPrefix}%`);
-
-              db.prepare(
-                `UPDATE videos
-                 SET folder_name = ?, folder_path = ?
-                 WHERE user_id = ? AND folder_id = ?`,
-              ).run(file.name, fullPath, userId, file.id);
-
-              db.prepare(
-                `UPDATE videos
-                 SET folder_path = ? || SUBSTR(folder_path, ?)
-                 WHERE user_id = ? AND folder_path LIKE ?`,
-              ).run(newPrefix, oldPrefix.length + 1, userId, `${oldPrefix}%`);
+                "DELETE FROM subfolders WHERE user_id = ? AND (id = ? OR path LIKE ? ESCAPE '\\')",
+              ).run(userId, file.id, movedLikePrefix);
+              const delV = db
+                .prepare(
+                  "DELETE FROM videos WHERE user_id = ? AND (folder_id = ? OR folder_path LIKE ? ESCAPE '\\')",
+                )
+                .run(userId, file.id, movedLikePrefix);
+              videosDeleted += delV.changes;
             })();
-
             for (const [fId, fVal] of folderMap.entries()) {
-              if (fVal.path.startsWith(oldPrefix)) {
-                folderMap.set(fId, {
-                  ...fVal,
-                  path: `${newPrefix}${fVal.path.slice(oldPrefix.length)}`,
-                });
+              if (fVal.path.startsWith(`${movedOut.path} / `)) {
+                folderMap.delete(fId);
               }
             }
           }
-        } else if (folderMap.has(file.id) && file.id !== rootFolderId) {
-          // Folder moved outside root tree
-          const movedOut = folderMap.get(file.id)!;
-          folderMap.delete(file.id);
-          db.transaction(() => {
-            db.prepare('DELETE FROM subfolders WHERE user_id = ? AND (id = ? OR path LIKE ?)').run(
-              userId,
-              file.id,
-              `${movedOut.path} / %`,
-            );
-            const delV = db
-              .prepare('DELETE FROM videos WHERE user_id = ? AND (folder_id = ? OR folder_path LIKE ?)')
-              .run(userId, file.id, `${movedOut.path} / %`);
-            videosDeleted += delV.changes;
-          })();
-          for (const [fId, fVal] of folderMap.entries()) {
-            if (fVal.path.startsWith(`${movedOut.path} / `)) {
-              folderMap.delete(fId);
-            }
-          }
         }
-        continue;
+        break;
       }
 
-      if (typeof file.mimeType === 'string' && file.mimeType.startsWith('video/')) {
-        if (parentFolder) {
-          if (upsertedIds.length < 100) upsertedIds.push(file.id);
-          videosToUpsert.push({
-            file,
-            folderId: parentFolder.id,
-            folderName: parentFolder.name,
-            folderPath: parentFolder.path,
-          });
-        } else {
-          // Video moved out of tracked root folder tree
-          idsToDelete.push(file.id);
-        }
+      pendingFolders = deferred;
+    }
+
+    // Phase 3: Process videos after all folders on this page are resolved in folderMap
+    for (const file of videoChanges) {
+      const parentId = file.parents?.[0];
+      const parentFolder = parentId ? folderMap.get(parentId) : undefined;
+
+      if (parentFolder) {
+        if (upsertedIds.length < 100) upsertedIds.push(file.id);
+        videosToUpsert.push({
+          file,
+          folderId: parentFolder.id,
+          folderName: parentFolder.name,
+          folderPath: parentFolder.path,
+        });
+      } else {
+        idsToDelete.push(file.id);
       }
     }
 
@@ -854,7 +927,8 @@ export async function executeDriveSyncJob(opts: {
   forceFull: boolean;
   signal: AbortSignal;
 }) {
-  const { userId, rootFolderId, rootFolderName, forceFull, signal } = opts;
+  const { userId, rootFolderName, forceFull, signal } = opts;
+  const rootFolderId = assertValidDriveId(opts.rootFolderId, 'rootFolderId');
 
   let job: ScanJobRow | undefined;
   if (opts.scanJobId) {
@@ -902,10 +976,11 @@ export async function executeDriveSyncJob(opts: {
 
 export function startScanJob(
   userId: string,
-  rootFolderId: string,
+  rawRootFolderId: string,
   rootFolderName = 'FUNDOS',
   forceFull = false,
 ): ScanJobRow {
+  const rootFolderId = assertValidDriveId(rawRootFolderId, 'rootFolderId');
   const existing = db
     .prepare(
       `SELECT * FROM scan_jobs
@@ -915,18 +990,55 @@ export function startScanJob(
     .get(userId) as ScanJobRow | undefined;
 
   if (existing) {
-    jobOrchestrator.enqueue({
-      userId,
-      type: 'drive-sync',
-      priority: 100,
-      payload: {
-        scanJobId: existing.id,
-        rootFolderId: existing.root_folder_id,
-        rootFolderName: existing.root_folder_name,
-        forceFull,
-      },
-    });
-    return existing;
+    if (forceFull && existing.mode !== 'full') {
+      if (existing.status === 'queued') {
+        db.prepare(
+          `UPDATE scan_jobs
+           SET mode = 'full', root_folder_id = ?, root_folder_name = ?, updated_at = unixepoch()
+           WHERE id = ?`,
+        ).run(rootFolderId, rootFolderName, existing.id);
+
+        const bgQueued = db
+          .prepare(
+            `SELECT id FROM background_jobs
+             WHERE user_id = ? AND type = 'drive-sync' AND status = 'queued'
+             ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(userId) as { id: string } | undefined;
+
+        if (bgQueued) {
+          db.prepare(
+            `UPDATE background_jobs SET payload_json = ?, updated_at = unixepoch() WHERE id = ?`,
+          ).run(
+            JSON.stringify({
+              scanJobId: existing.id,
+              rootFolderId,
+              rootFolderName,
+              forceFull: true,
+            }),
+            bgQueued.id,
+          );
+        }
+
+        return db.prepare('SELECT * FROM scan_jobs WHERE id = ?').get(existing.id) as ScanJobRow;
+      }
+
+      // Active job is running incrementally; cancel it and queue a fresh full scan below
+      cancelScanJob(userId);
+    } else {
+      jobOrchestrator.enqueue({
+        userId,
+        type: 'drive-sync',
+        priority: 100,
+        payload: {
+          scanJobId: existing.id,
+          rootFolderId: existing.root_folder_id,
+          rootFolderName: existing.root_folder_name,
+          forceFull,
+        },
+      });
+      return existing;
+    }
   }
 
   const syncState = db

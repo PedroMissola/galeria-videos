@@ -190,7 +190,8 @@ router.post('/:type/trigger', (req: AuthedRequest, res) => {
 // POST /api/jobs/:id/cancel — cancel active/queued job
 router.post('/:id/cancel', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
-  const cancelled = jobOrchestrator.cancelJob(userId, req.params.id);
+  const isAdmin = req.user?.role === 'admin';
+  const cancelled = jobOrchestrator.cancelJob(userId, req.params.id, isAdmin);
   res.json({ ok: true, cancelled });
 });
 

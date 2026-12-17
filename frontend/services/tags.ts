@@ -22,6 +22,6 @@ export function cleanVideoTitle(fileName: string): string {
   cleaned = cleaned.replace(/-(?:WORSHIPWIDE|Worshipwide)(?:[_-]\d+)?$/i, '');
   cleaned = cleaned.replace(/^(1080P|4K|SUPER_ULTRAWIDE|TRIPLE_ULTRAWIDE|ULTRAWIDE)-/i, '');
   cleaned = cleaned.replace(/-(1080P|4K|SUPER_ULTRAWIDE|TRIPLE_ULTRAWIDE|ULTRAWIDE)-/i, ' - ');
-  cleaned = cleaned.replace(/[-_]+/g, ' ').trim();
+  cleaned = cleaned.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
   return cleaned || fileName;
 }

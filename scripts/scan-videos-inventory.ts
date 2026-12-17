@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { DB_PATH, PROJECT_ROOT } from '../backend/config/paths.js';
+import { classifyVideoSpecs } from '../backend/services/taxonomy.js';
 
 interface VideoRow {
   name: string;
@@ -20,18 +21,10 @@ interface CompactVideoItem {
 }
 
 function classifyType(name: string, width: number, height: number): VideoType {
-  if (width > 0 && height > 0) {
-    const ar = width / height;
-    if (ar >= 4.0) return 'tripleultrawide';
-    if (ar >= 3.0) return 'superultrawide';
-    if (ar >= 2.1) return 'ultrawide';
-    return 'normal';
-  }
-
-  const lower = name.toLowerCase();
-  if (lower.includes('triple')) return 'tripleultrawide';
-  if (lower.includes('super')) return 'superultrawide';
-  if (lower.includes('ultrawide')) return 'ultrawide';
+  const specs = classifyVideoSpecs(name, width, height);
+  if (specs.aspectRatioKey === 'triple_ultrawide') return 'tripleultrawide';
+  if (specs.aspectRatioKey === 'super_ultrawide') return 'superultrawide';
+  if (specs.aspectRatioKey === 'ultrawide') return 'ultrawide';
   return 'normal';
 }
 

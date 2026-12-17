@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Folder, Search, Check, FolderTree, AlertCircle } from 'lucide-react';
 import { DriveFolder } from '../../types';
 
@@ -23,6 +23,15 @@ export const FolderSelectorModal: React.FC<FolderSelectorModalProps> = ({
   const [isSearching, setIsSearching] = useState(false);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
@@ -40,7 +49,12 @@ export const FolderSelectorModal: React.FC<FolderSelectorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="folder-selector-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+    >
       <div className="absolute inset-0" onClick={onClose} />
 
       <div
@@ -51,11 +65,12 @@ export const FolderSelectorModal: React.FC<FolderSelectorModalProps> = ({
         <div className="px-4 py-3.5 border-b border-neutral-900 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <FolderTree className="w-4 h-4 text-neutral-300" />
-            <h3 className="text-sm font-medium text-white">Selecionar Pasta Raiz</h3>
+            <h3 id="folder-selector-title" className="text-sm font-medium text-white">Selecionar Pasta Raiz</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Fechar"
             className="cursor-pointer p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -72,6 +87,7 @@ export const FolderSelectorModal: React.FC<FolderSelectorModalProps> = ({
                 value={customInput}
                 onChange={(e) => setCustomInput(e.target.value)}
                 placeholder="Nome da pasta..."
+                aria-label="Nome da pasta"
                 className="w-full pl-8 pr-3 py-2 rounded-lg bg-black border border-neutral-800 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-neutral-600"
               />
             </div>

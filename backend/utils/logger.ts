@@ -1,5 +1,42 @@
 export type LogLevel = 'info' | 'warn' | 'error' | 'debug';
 
+const SENSITIVE_KEY_RE =
+  /token|secret|password|passwd|authorization|cookie|apikey|api_key|credential/i;
+
+function safeStringify(value: unknown): string {
+  const seen = new WeakSet<object>();
+  try {
+    return JSON.stringify(value, (key, val) => {
+      if (key && SENSITIVE_KEY_RE.test(key) && val !== undefined && val !== null && val !== '') {
+        return '[REDACTED]';
+      }
+      if (typeof val === 'bigint') {
+        return String(val);
+      }
+      if (val instanceof Error) {
+        return {
+          name: val.name,
+          message: val.message,
+          stack: val.stack,
+        };
+      }
+      if (val && typeof val === 'object') {
+        if (seen.has(val)) {
+          return '[Circular]';
+        }
+        seen.add(val);
+      }
+      return val;
+    });
+  } catch {
+    return JSON.stringify({
+      level: 'error',
+      ts: Math.floor(Date.now() / 1000),
+      msg: '[Unserializable log entry]',
+    });
+  }
+}
+
 function log(level: LogLevel, msg: string, meta?: Record<string, unknown>) {
   const entry = {
     level,
@@ -7,7 +44,7 @@ function log(level: LogLevel, msg: string, meta?: Record<string, unknown>) {
     msg,
     ...meta,
   };
-  const line = JSON.stringify(entry);
+  const line = safeStringify(entry);
   if (level === 'error') {
     process.stderr.write(line + '\n');
   } else {

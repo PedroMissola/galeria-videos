@@ -19,7 +19,6 @@ import {
 } from 'lucide-react';
 import {
   type StudioVideoConfig,
-  type StudioPreset,
   DEFAULT_STUDIO_CONFIG,
   ASPECT_PRESET_DIMENSIONS,
 } from '../../services/studioConfig';
@@ -28,7 +27,6 @@ interface StudioSettingsPanelProps {
   config: StudioVideoConfig;
   liveConfig?: StudioVideoConfig;
   onChange: (config: StudioVideoConfig) => void;
-  onApplyPreset?: (preset: StudioPreset) => void;
   onReset?: () => void;
   onApplyToLive?: () => void;
   onDiscardPreview?: () => void;
@@ -39,6 +37,98 @@ interface StudioSettingsPanelProps {
 }
 
 type SectionId = 'saida' | 'enquadramento' | 'audio' | 'reproducao' | 'overlays';
+
+const SectionHeader: React.FC<{
+  id: SectionId;
+  icon: React.ReactNode;
+  title: string;
+  badge?: string;
+  isOpen: boolean;
+  onToggle: (id: SectionId) => void;
+}> = ({ id, icon, title, badge, isOpen, onToggle }) => (
+  <button
+    type="button"
+    onClick={() => onToggle(id)}
+    className="cursor-pointer w-full flex items-center justify-between px-3 py-2.5 hover:bg-neutral-900 transition-colors text-left"
+  >
+    <div className="flex items-center gap-2">
+      <span className="text-neutral-500">
+        {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+      </span>
+      <span className="text-neutral-400">{icon}</span>
+      <span className="text-xs font-medium text-neutral-200">{title}</span>
+    </div>
+    {badge && <span className="text-[10px] font-mono text-neutral-500">{badge}</span>}
+  </button>
+);
+
+const Slider: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  onChange: (v: number) => void;
+  quickAction?: { label: string; onClick: () => void };
+}> = ({ label, value, min, max, step = 1, unit = '', onChange: onSliderChange, quickAction }) => (
+  <div className="space-y-1.5 bg-black p-2.5 rounded-lg border border-neutral-900">
+    <div className="flex items-center justify-between">
+      <label className="text-[11px] text-neutral-300">{label}</label>
+      <div className="flex items-center gap-2">
+        {quickAction && (
+          <button
+            type="button"
+            onClick={quickAction.onClick}
+            className="cursor-pointer text-[10px] text-neutral-500 hover:text-white transition-colors"
+          >
+            {quickAction.label}
+          </button>
+        )}
+        <span className="text-[11px] font-mono text-neutral-200">
+          {value}
+          {unit}
+        </span>
+      </div>
+    </div>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onSliderChange(Number(e.target.value))}
+      className="w-full h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-white"
+    />
+  </div>
+);
+
+const Toggle: React.FC<{
+  icon?: React.ReactNode;
+  label: string;
+  value: boolean;
+  onChange: (v: boolean) => void;
+}> = ({ icon, label, value, onChange: onToggleChange }) => (
+  <div className="flex items-center justify-between p-2.5 rounded-lg bg-black border border-neutral-900">
+    <div className="flex items-center gap-2 mr-2">
+      {icon && <span className="text-neutral-400">{icon}</span>}
+      <span className="text-[11px] text-neutral-200">{label}</span>
+    </div>
+    <button
+      type="button"
+      onClick={() => onToggleChange(!value)}
+      className={`cursor-pointer relative w-8 h-4.5 rounded-full shrink-0 transition-colors ${
+        value ? 'bg-white' : 'bg-neutral-800'
+      }`}
+    >
+      <span
+        className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+          value ? 'translate-x-3.5 bg-black' : 'bg-neutral-400'
+        }`}
+      />
+    </button>
+  </div>
+);
 
 export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
   config,
@@ -75,100 +165,6 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
       onChange({ ...DEFAULT_STUDIO_CONFIG });
     }
   };
-
-  const SectionHeader: React.FC<{
-    id: SectionId;
-    icon: React.ReactNode;
-    title: string;
-    badge?: string;
-  }> = ({ id, icon, title, badge }) => {
-    const isOpen = openSections.has(id);
-    return (
-      <button
-        type="button"
-        onClick={() => toggleSection(id)}
-        className="cursor-pointer w-full flex items-center justify-between px-3 py-2.5 hover:bg-neutral-900 transition-colors text-left"
-      >
-        <div className="flex items-center gap-2">
-          <span className="text-neutral-500">
-            {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          </span>
-          <span className="text-neutral-400">{icon}</span>
-          <span className="text-xs font-medium text-neutral-200">{title}</span>
-        </div>
-        {badge && (
-          <span className="text-[10px] font-mono text-neutral-500">{badge}</span>
-        )}
-      </button>
-    );
-  };
-
-  const Slider: React.FC<{
-    label: string;
-    value: number;
-    min: number;
-    max: number;
-    step?: number;
-    unit?: string;
-    onChange: (v: number) => void;
-    quickAction?: { label: string; onClick: () => void };
-  }> = ({ label, value, min, max, step = 1, unit = '', onChange: onSliderChange, quickAction }) => (
-    <div className="space-y-1.5 bg-black p-2.5 rounded-lg border border-neutral-900">
-      <div className="flex items-center justify-between">
-        <label className="text-[11px] text-neutral-300">{label}</label>
-        <div className="flex items-center gap-2">
-          {quickAction && (
-            <button
-              type="button"
-              onClick={quickAction.onClick}
-              className="cursor-pointer text-[10px] text-neutral-500 hover:text-white transition-colors"
-            >
-              {quickAction.label}
-            </button>
-          )}
-          <span className="text-[11px] font-mono text-neutral-200">
-            {value}{unit}
-          </span>
-        </div>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onSliderChange(Number(e.target.value))}
-        className="w-full h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-white"
-      />
-    </div>
-  );
-
-  const Toggle: React.FC<{
-    icon?: React.ReactNode;
-    label: string;
-    value: boolean;
-    onChange: (v: boolean) => void;
-  }> = ({ icon, label, value, onChange: onToggleChange }) => (
-    <div className="flex items-center justify-between p-2.5 rounded-lg bg-black border border-neutral-900">
-      <div className="flex items-center gap-2 mr-2">
-        {icon && <span className="text-neutral-400">{icon}</span>}
-        <span className="text-[11px] text-neutral-200">{label}</span>
-      </div>
-      <button
-        type="button"
-        onClick={() => onToggleChange(!value)}
-        className={`cursor-pointer relative w-8 h-4.5 rounded-full shrink-0 transition-colors ${
-          value ? 'bg-white' : 'bg-neutral-800'
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
-            value ? 'translate-x-3.5 bg-black' : 'bg-neutral-400'
-          }`}
-        />
-      </button>
-    </div>
-  );
 
   return (
     <div className="bg-neutral-950 border border-neutral-900 rounded-xl overflow-hidden flex flex-col">
@@ -246,6 +242,8 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
             icon={<Monitor className="w-3.5 h-3.5" />}
             title="Saída"
             badge={config.aspectPreset}
+            isOpen={openSections.has('saida')}
+            onToggle={toggleSection}
           />
           {openSections.has('saida') && (
             <div className="px-3 pb-3 space-y-3 pt-1">
@@ -331,6 +329,8 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
             icon={<Maximize2 className="w-3.5 h-3.5" />}
             title="Enquadramento"
             badge={`${config.fillMode} · ${config.zoom}×`}
+            isOpen={openSections.has('enquadramento')}
+            onToggle={toggleSection}
           />
           {openSections.has('enquadramento') && (
             <div className="px-3 pb-3 space-y-3 pt-1">
@@ -480,6 +480,8 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
             icon={config.isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             title="Áudio"
             badge={config.isMuted ? 'Mudo' : `${Math.round(config.volume * 100)}%`}
+            isOpen={openSections.has('audio')}
+            onToggle={toggleSection}
           />
           {openSections.has('audio') && (
             <div className="px-3 pb-3 space-y-2.5 pt-1">
@@ -526,6 +528,8 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
             icon={<Play className="w-3.5 h-3.5" />}
             title="Reprodução"
             badge={`${config.playbackRate}× · ${config.loopMode}`}
+            isOpen={openSections.has('reproducao')}
+            onToggle={toggleSection}
           />
           {openSections.has('reproducao') && (
             <div className="px-3 pb-3 space-y-3 pt-1">
@@ -621,6 +625,8 @@ export const StudioSettingsPanel: React.FC<StudioSettingsPanelProps> = ({
             icon={<Layers className="w-3.5 h-3.5" />}
             title="Overlays"
             badge={`${[config.showSafeArea, config.showGrid, config.showTimecode, config.showTitle].filter(Boolean).length} ativo(s)`}
+            isOpen={openSections.has('overlays')}
+            onToggle={toggleSection}
           />
           {openSections.has('overlays') && (
             <div className="px-3 pb-3 space-y-2 pt-1">

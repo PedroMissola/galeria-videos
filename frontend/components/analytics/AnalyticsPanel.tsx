@@ -34,15 +34,16 @@ function formatBytes(bytes: number): string {
 function mapPipelineFormatToFilter(raw: string): ResolutionCategory | null {
   const upper = raw.toUpperCase();
   if (upper === '4K') return '4K';
-  if (upper === '1440P' || upper === '2K') return '1440p';
+  if (upper === '1440P' || upper === '2K') return '1440P';
   if (upper === '1080P') return '1080P';
-  if (upper === '720P') return '720p';
+  if (upper === '720P') return '720P';
   if (upper === 'ULTRAWIDE') return 'ULTRAWIDE';
   if (upper === 'SUPER_ULTRAWIDE') return 'SUPER_ULTRAWIDE';
   if (upper === 'TRIPLE_ULTRAWIDE') return 'TRIPLE_ULTRAWIDE';
   if (upper === 'VERTICAL' || upper === '9:16') return '9:16';
   if (upper === 'SQUARE' || upper === '1:1') return '1:1';
   if (upper === '4:3') return '4:3';
+  if (upper === 'CORRUPTED') return 'CORRUPTED';
   return null;
 }
 
@@ -69,6 +70,9 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       setStats(s);
       setDuplicates(d);
       setTimeline(t);
+    } catch (err) {
+      console.warn('Falha ao carregar analytics:', err);
+      setStats(null);
     } finally {
       setLoading(false);
     }

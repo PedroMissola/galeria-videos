@@ -51,7 +51,7 @@ const DUP_SIGNATURE_SQL = `COALESCE(
   NULLIF(md5_checksum, ''),
   LOWER(
     REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, ' 4K', ''), ' 1080p', ''), ' 720p', ''), ' 1440p', ''), ' UHD', '')
-  ) || '|' || CAST(ROUND(duration_seconds) AS TEXT)
+  ) || '|' || CAST(CAST(ROUND(duration_seconds) AS INTEGER) AS TEXT)
 )`;
 
 export function computeDupSignatureJs(
@@ -268,7 +268,7 @@ export function applyEnterpriseSchema(database: Database.Database): void {
         NULLIF(new.md5_checksum, ''),
         LOWER(
           REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(new.name, ' 4K', ''), ' 1080p', ''), ' 720p', ''), ' 1440p', ''), ' UHD', '')
-        ) || '|' || CAST(ROUND(new.duration_seconds) AS TEXT)
+        ) || '|' || CAST(CAST(ROUND(new.duration_seconds) AS INTEGER) AS TEXT)
       )
       WHERE user_id = new.user_id AND id = new.id;
     END;
@@ -281,7 +281,7 @@ export function applyEnterpriseSchema(database: Database.Database): void {
         NULLIF(new.md5_checksum, ''),
         LOWER(
           REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(new.name, ' 4K', ''), ' 1080p', ''), ' 720p', ''), ' 1440p', ''), ' UHD', '')
-        ) || '|' || CAST(ROUND(new.duration_seconds) AS TEXT)
+        ) || '|' || CAST(CAST(ROUND(new.duration_seconds) AS INTEGER) AS TEXT)
       )
       WHERE user_id = new.user_id AND id = new.id;
     END;
@@ -463,6 +463,7 @@ export function applyEnterpriseSchema(database: Database.Database): void {
       MAX(0, COALESCE(SUM(size_bytes), 0) - COALESCE(MAX(size_bytes), 0)) AS wasted_bytes
     FROM videos
     WHERE dup_signature IS NOT NULL AND dup_signature != ''
+      AND COALESCE(media_status, 'valid') = 'valid'
     GROUP BY user_id, dup_signature
     HAVING COUNT(*) > 1;
 

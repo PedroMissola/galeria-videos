@@ -11,7 +11,8 @@ router.use(...authedMiddleware);
 router.get('/', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
   const q = String(req.query.q || '').trim();
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 20)));
+  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 20;
+  const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 20;
 
   if (!q) {
     return res.json({ videos: [], query: q, count: 0 });
@@ -24,10 +25,14 @@ router.get('/', (req: AuthedRequest, res) => {
 
   const rows = ioCoordinator.dbRead('api:search', (_conn, stmt) =>
     stmt(
-      `SELECT v.*
+      `SELECT v.*,
+              CASE WHEN f.video_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite
        FROM videos v
        JOIN videos_fts fts ON fts.rowid = v.rowid
-       WHERE v.user_id = ? AND videos_fts MATCH ?
+       LEFT JOIN favorites f ON f.user_id = v.user_id AND f.video_id = v.id
+       WHERE v.user_id = ?
+         AND COALESCE(v.media_status, 'valid') = 'valid'
+         AND videos_fts MATCH ?
        ORDER BY bm25(videos_fts, 10.0, 8.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) ASC,
                 COALESCE(v.created_time, v.modified_time) DESC
        LIMIT ?`,

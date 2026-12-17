@@ -3,10 +3,12 @@ import { betterAuth } from 'better-auth';
 import { fromNodeHeaders } from 'better-auth/node';
 import { getMigrations } from 'better-auth/db/migration';
 import { db } from '../database/db.js';
+import { reconcileCatalogCounters } from '../database/enterpriseSchema.js';
 import { logger } from '../utils/logger.js';
 import type { AuthedUser } from '../types/index.js';
 import { getTrustedOrigins } from '../middlewares/security.js';
 import { userRateLimit } from '../middlewares/rateLimit.js';
+import { resourceGuard } from '../runtime/resourceGuard.js';
 
 export interface AuthedRequest extends Request {
   user?: AuthedUser;
@@ -14,9 +16,14 @@ export interface AuthedRequest extends Request {
 
 const isProd = process.env.NODE_ENV === 'production';
 const baseURL = process.env.BETTER_AUTH_URL || process.env.APP_URL || 'http://localhost:3000';
+const configuredAuthSecret = process.env.BETTER_AUTH_SECRET?.trim();
+if (isProd && (!configuredAuthSecret || configuredAuthSecret.length < 32)) {
+  throw new Error(
+    'FATAL: BETTER_AUTH_SECRET deve estar definido com pelo menos 32 caracteres em NODE_ENV=production.',
+  );
+}
 const authSecret =
-  process.env.BETTER_AUTH_SECRET ||
-  (isProd ? undefined : 'dev-insecure-secret-change-in-production-32chars');
+  configuredAuthSecret || 'dev-insecure-secret-change-in-production-32chars';
 
 const DOMAIN_USER_TABLES = [
   'root_folders',
@@ -29,6 +36,8 @@ const DOMAIN_USER_TABLES = [
   'video_pipeline_metadata',
   'drive_sync_state',
   'scan_jobs',
+  'catalog_meta',
+  'background_jobs',
 ];
 
 function tableExists(name: string): boolean {
@@ -112,6 +121,7 @@ export function reconcileLegacyUser(userId: string, googleAccountId?: string) {
           db.prepare(`DELETE FROM "${table}" WHERE user_id = ?`).run(googleAccountId);
         }
         db.prepare('DELETE FROM users WHERE sub = ?').run(googleAccountId);
+        reconcileCatalogCounters(db);
       })();
       logger.info('Migrated legacy user data to Better Auth userId', {
         fromSub: googleAccountId,
@@ -317,6 +327,7 @@ export async function requireAuth(
       picture: session.user.image ?? undefined,
       role,
     };
+    resourceGuard.markActivity(req.user.id);
 
     return next();
   } catch (err) {

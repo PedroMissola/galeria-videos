@@ -61,8 +61,13 @@ class CpuPool {
         this.rejectAll(err);
         this.worker = null;
       });
-      w.on('exit', () => {
-        this.worker = null;
+      w.on('exit', (code) => {
+        if (this.worker === w) {
+          this.worker = null;
+        }
+        if (this.pending.size > 0) {
+          this.rejectAll(new Error(`CPU worker exited unexpectedly (code ${code})`));
+        }
       });
 
       this.worker = w;
@@ -121,11 +126,13 @@ class CpuPool {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    this.rejectAll(new Error('CPU worker terminated'));
     if (this.worker) {
-      try {
-        this.worker.terminate();
-      } catch {}
+      const w = this.worker;
       this.worker = null;
+      try {
+        w.terminate();
+      } catch {}
     }
   }
 }

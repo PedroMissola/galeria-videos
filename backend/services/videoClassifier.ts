@@ -91,6 +91,9 @@ export function classifyVideoMetadata(fileName: string): VideoClassificationResu
   const cleanedBase = baseName.replace(/[-_](?:WORSHIPWIDE)(?:[_-]\d+)?$/i, '');
   const isRegexValid = cleanedBase !== baseName;
 
+  const multiWordEvents = Array.from(KNOWN_EVENTS).filter((ev) => ev.includes(' ') || ev.includes('-'));
+  const normalizedJoined = normalizeText(cleanedBase).replace(/[-_\s]+/g, ' ');
+
   const rawTokens = cleanedBase
     .split(/[-_\s]+/)
     .map((t) => t.trim())
@@ -102,6 +105,19 @@ export function classifyVideoMetadata(fileName: string): VideoClassificationResu
   const tecnico: string[] = [];
   const tagsExtraidas: string[] = [];
   const seenTag = new Set<string>();
+
+  for (const ev of multiWordEvents) {
+    const evNorm = ev.replace(/-/g, ' ');
+    const escapedEv = evNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|\\s)${escapedEv}(?:\\s|$)`).test(normalizedJoined)) {
+      const label = titleCase(evNorm);
+      evento.push(label);
+      if (!seenTag.has(evNorm)) {
+        seenTag.add(evNorm);
+        tagsExtraidas.push(label);
+      }
+    }
+  }
 
   for (const token of rawTokens) {
     const norm = normalizeText(token);
