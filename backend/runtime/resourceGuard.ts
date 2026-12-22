@@ -4,11 +4,28 @@ import { DB_WAL_PATH } from '../config/paths.js';
 export type WorkerPoolName = 'io' | 'cpu' | 'db';
 export type JobPriorityBand = 'urgent' | 'normal' | 'low';
 
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+// Jobs de baixa prioridade podem rodar junto com o streaming, desde que haja folga:
+// no máximo este número de streams ativos e memória abaixo da faixa de baixa prioridade.
+const LOW_PRIORITY_MAX_STREAMS = envInt('LOW_PRIORITY_MAX_ACTIVE_STREAMS', 4);
+const LOW_PRIORITY_RSS_MB = envInt('LOW_PRIORITY_RSS_MB', 500);
+
 class ResourceGuard {
   private activeMediaStreams = 0;
   private lastActivityAt = Date.now();
   private readonly userActivityMap = new Map<string, number>();
   private driveBackoffUntil = 0;
+  private readonly backoffListeners = new Set<(delayMs: number) => void>();
+
+  onDriveBackoff(listener: (delayMs: number) => void): void {
+    this.backoffListeners.add(listener);
+  }
 
   beginStream(): void {
     this.activeMediaStreams += 1;
@@ -40,6 +57,21 @@ class ResourceGuard {
     if (target > this.driveBackoffUntil) {
       this.driveBackoffUntil = target;
     }
+    for (const listener of this.backoffListeners) {
+      try {
+        listener(delayMs);
+      } catch {
+        // um listener não pode quebrar o guard
+      }
+    }
+  }
+
+  getDriveBackoffRemainingMs(): number {
+    return Math.max(0, this.driveBackoffUntil - Date.now());
+  }
+
+  getActiveStreams(): number {
+    return this.activeMediaStreams;
   }
 
   getWalSizeMB(): number {
@@ -94,14 +126,16 @@ class ResourceGuard {
       return { allowed: true };
     }
 
-    // Low priority background work yields to live streaming and user interaction
-    if (t.activeMediaStreams > 0) {
-      return { allowed: false, reason: 'active_media_stream' };
-    }
-    if (t.rssMB >= 500) {
+    // Low priority background work can run alongside live streaming while there is
+    // headroom: a few streams at most and memory below the low band. It only yields
+    // to user interaction when no stream is active.
+    if (t.rssMB >= LOW_PRIORITY_RSS_MB) {
       return { allowed: false, reason: 'high_rss_low' };
     }
-    if (t.idleSeconds < 15) {
+    if (t.activeMediaStreams > LOW_PRIORITY_MAX_STREAMS) {
+      return { allowed: false, reason: 'active_media_stream' };
+    }
+    if (t.activeMediaStreams === 0 && t.idleSeconds < 15) {
       return { allowed: false, reason: 'user_active' };
     }
 

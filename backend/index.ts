@@ -7,7 +7,72 @@ import { startPipelineScheduler, stopPipelineScheduler } from './services/pipeli
 import { recoverInterruptedScanJobs } from './services/driveIndexer.js';
 import { jobOrchestrator } from './runtime/jobOrchestrator.js';
 import { eventBus } from './runtime/eventBus.js';
+import { mediaWorkerHost } from './runtime/mediaWorkerHost.js';
+import { streamMetrics } from './runtime/streamMetrics.js';
+import { resourceGuard } from './runtime/resourceGuard.js';
 import app from './app.js';
+
+// Intervalo do resumo de métricas de mídia no log (0 desliga; padrão 5 minutos)
+const MEDIA_METRICS_LOG_MINUTES = (() => {
+  const raw = Number(process.env.MEDIA_METRICS_LOG_MINUTES);
+  if (!Number.isFinite(raw)) return 5;
+  return raw >= 0 ? raw : 5;
+})();
+
+let mediaMetricsTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Publica um resumo periódico das transmissões no log do app, para acompanhar
+ * TTFB, quedas, cache e faststart sem precisar do health check profundo.
+ */
+function startMediaMetricsLogger(): void {
+  if (MEDIA_METRICS_LOG_MINUTES <= 0 || mediaMetricsTimer) return;
+
+  const emit = async () => {
+    try {
+      const stats = await mediaWorkerHost.getStats().catch(() => null);
+      const streams = stats?.streams ?? streamMetrics.getSnapshot();
+      logger.info('Media metrics snapshot', {
+        workerReady: mediaWorkerHost.isReady(),
+        active: streams.active,
+        total: streams.total,
+        drops: streams.drops,
+        avgTtfbMs: streams.avgTtfbMs,
+        totalBytes: streams.totalBytes,
+        driveBackoffRemainingMs: resourceGuard.getDriveBackoffRemainingMs(),
+        mediaCache: stats?.mediaCache
+          ? {
+              entries: stats.mediaCache.entries,
+              totalBytes: stats.mediaCache.totalBytes,
+            }
+          : null,
+        faststart: stats?.faststart
+          ? {
+              entries: stats.faststart.entries,
+              totalBytes: stats.faststart.totalBytes,
+              queued: stats.faststart.queued,
+              running: stats.faststart.running,
+              completed: stats.faststart.completed,
+              failed: stats.faststart.failed,
+              skipped: stats.faststart.skipped,
+              ffmpegAvailable: stats.faststart.ffmpegAvailable,
+            }
+          : null,
+      });
+    } catch {
+      // Métrica é acessória: nunca derruba o processo
+    }
+  };
+
+  // Primeiro resumo 60s após o boot, depois a cada intervalo configurado
+  const firstTimer = setTimeout(() => {
+    void emit();
+    mediaMetricsTimer = setInterval(() => void emit(), MEDIA_METRICS_LOG_MINUTES * 60_000);
+    mediaMetricsTimer.unref?.();
+  }, 60_000);
+  firstTimer.unref?.();
+  mediaMetricsTimer = firstTimer;
+}
 
 // Apply additive SQLite schema migrations
 migrate();
@@ -28,6 +93,9 @@ async function bootstrap() {
     jobOrchestrator.start();
     startPipelineScheduler();
     recoverInterruptedScanJobs();
+    // Processo dedicado à entrega de vídeo (a API segue leve durante transmissões)
+    mediaWorkerHost.start(port);
+    startMediaMetricsLogger();
   });
 
   server.timeout = 60000;
@@ -42,6 +110,11 @@ async function bootstrap() {
 
     stopPipelineScheduler();
     eventBus.stop();
+    if (mediaMetricsTimer) {
+      clearInterval(mediaMetricsTimer);
+      mediaMetricsTimer = null;
+    }
+    mediaWorkerHost.stop();
 
     const forceTimeout = setTimeout(() => {
       logger.error('Encerramento gracioso excedeu tempo limite de 10s, forçando saída');

@@ -3,6 +3,7 @@ import { formatBytes, mapVideo } from '../database/mappers.js';
 import { BILINGUAL_SYNONYMS } from '../ml/layerC_search.js';
 import { stripDiacritics } from '../ml/preprocess.js';
 import { CANONICAL_FORMAT_LABELS, normalizeFormatFilter, type FormatKey } from './taxonomy.js';
+import { contentKeySql } from './contentKey.js';
 import type { DriveVideo } from '../types/index.js';
 
 export type GroupByOption = 'none' | 'theme' | 'folder' | 'resolution';
@@ -173,6 +174,33 @@ function buildWhereClause(
     );
   }
 
+  // Deduplicação 1: mesma assinatura (md5 ou nome+duração) -> fica a maior cópia
+  conditions.push(
+    `(COALESCE(v.dup_signature, '') = '' OR NOT EXISTS (
+       SELECT 1 FROM videos d
+       WHERE d.user_id = v.user_id
+         AND d.dup_signature = v.dup_signature
+         AND COALESCE(d.media_status, 'valid') = COALESCE(v.media_status, 'valid')
+         AND (d.size_bytes > v.size_bytes OR (d.size_bytes = v.size_bytes AND d.id < v.id))
+     ))`,
+  );
+
+  // Deduplicação 2: mesmo conteúdo em proporções diferentes -> fica o formato normal (16:9/4K/1080P)
+  // e, no empate, o maior arquivo (desempate pelo menor id).
+  conditions.push(
+    `NOT EXISTS (
+       SELECT 1 FROM videos d
+       WHERE d.user_id = v.user_id
+         AND COALESCE(d.media_status, 'valid') = COALESCE(v.media_status, 'valid')
+         AND ${contentKeySql('d')} = ${contentKeySql('v')}
+         AND (
+           ${normalFormatPrioritySql('d')} < ${normalFormatPrioritySql('v')}
+           OR (${normalFormatPrioritySql('d')} = ${normalFormatPrioritySql('v')}
+               AND (d.size_bytes > v.size_bytes OR (d.size_bytes = v.size_bytes AND d.id < v.id)))
+         )
+     )`,
+  );
+
   return {
     fromSql,
     whereSql: conditions.join(' AND '),
@@ -181,33 +209,41 @@ function buildWhereClause(
   };
 }
 
+// Vídeos "normais" (4K, 1080P ou 16:9) primeiro; ultrawide, vertical, quadrado e 4:3 vão para o fim.
+function normalFormatPrioritySql(alias: string): string {
+  return `(CASE WHEN (${alias}.aspect_ratio_key = '16:9' OR ${alias}.format_key IN ('4K', '1080P')) THEN 0 ELSE 1 END)`;
+}
+
+const NORMAL_FORMAT_PRIORITY_SQL = normalFormatPrioritySql('v');
+
 function buildOrderBySql(sort: string | undefined, hasFts: boolean): string {
+  const priority = `${NORMAL_FORMAT_PRIORITY_SQL} ASC`;
   switch (sort) {
     case 'relevance':
       return hasFts
-        ? 'ORDER BY bm25(videos_fts, 10.0, 8.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) ASC, v.created_time DESC'
-        : 'ORDER BY v.created_time DESC';
+        ? `ORDER BY bm25(videos_fts, 10.0, 8.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) ASC, ${priority}, v.created_time DESC`
+        : `ORDER BY ${priority}, v.created_time DESC`;
     case 'upload-oldest':
     case 'oldest':
-      return 'ORDER BY v.created_time ASC';
+      return `ORDER BY ${priority}, v.created_time ASC`;
     case 'name-asc':
-      return 'ORDER BY LOWER(v.name) ASC';
+      return `ORDER BY ${priority}, LOWER(v.name) ASC`;
     case 'name-desc':
-      return 'ORDER BY LOWER(v.name) DESC';
+      return `ORDER BY ${priority}, LOWER(v.name) DESC`;
     case 'resolution-desc':
-      return 'ORDER BY (v.width * v.height + CASE WHEN v.is_ultrawide = 1 THEN 50000 ELSE 0 END) DESC, LOWER(v.name) ASC';
+      return `ORDER BY ${priority}, (v.width * v.height + CASE WHEN v.is_ultrawide = 1 THEN 50000 ELSE 0 END) DESC, LOWER(v.name) ASC`;
     case 'resolution-asc':
-      return 'ORDER BY (v.width * v.height + CASE WHEN v.is_ultrawide = 1 THEN 50000 ELSE 0 END) ASC, LOWER(v.name) ASC';
+      return `ORDER BY ${priority}, (v.width * v.height + CASE WHEN v.is_ultrawide = 1 THEN 50000 ELSE 0 END) ASC, LOWER(v.name) ASC`;
     case 'size-desc':
-      return 'ORDER BY v.size_bytes DESC, LOWER(v.name) ASC';
+      return `ORDER BY ${priority}, v.size_bytes DESC, LOWER(v.name) ASC`;
     case 'duration-desc':
-      return 'ORDER BY v.duration_seconds DESC, LOWER(v.name) ASC';
+      return `ORDER BY ${priority}, v.duration_seconds DESC, LOWER(v.name) ASC`;
     case 'upload-newest':
     case 'newest':
     default:
       return hasFts
-        ? 'ORDER BY bm25(videos_fts, 10.0, 8.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) ASC, v.created_time DESC'
-        : 'ORDER BY v.created_time DESC';
+        ? `ORDER BY bm25(videos_fts, 10.0, 8.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) ASC, ${priority}, v.created_time DESC`
+        : `ORDER BY ${priority}, v.created_time DESC`;
   }
 }
 
@@ -223,20 +259,6 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
 
     const baseFilter = buildWhereClause(userId, input);
     const orderBySql = buildOrderBySql(input.sort, Boolean(baseFilter.ftsQuery));
-
-    const hasNoFilters =
-      !baseFilter.ftsQuery &&
-      normalizeFormatFilter(input.format) === 'all' &&
-      (!input.aspectRatio || input.aspectRatio === 'all') &&
-      (!input.folderId || input.folderId === 'all') &&
-      !input.tag?.trim() &&
-      (!input.category || input.category === 'all') &&
-      (!input.family || input.family === 'all') &&
-      (!input.subfamily || input.subfamily === 'all') &&
-      (!input.color || input.color === 'all') &&
-      (!input.language || input.language === 'all') &&
-      (!input.status || input.status === 'valid') &&
-      !input.favorites;
 
     // 1. O(1) Summary from materialized user_catalog_stats + root folder
     const statsRow = stmt(
@@ -265,14 +287,12 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       ).get(userId) as { c: number }
     ).c;
 
-    const filteredTotals =
-      hasNoFilters && corruptedCount === 0
-        ? { total: catalogTotals.total, bytes: catalogTotals.bytes }
-        : (stmt(
-            `SELECT COUNT(*) AS total, COALESCE(SUM(v.size_bytes), 0) AS bytes
-             ${baseFilter.fromSql}
-             WHERE ${baseFilter.whereSql}`,
-          ).get(...baseFilter.params) as { total: number; bytes: number });
+    // Contagem sempre pela consulta filtrada: a deduplicação e o filtro de status mudam o total
+    const filteredTotals = stmt(
+      `SELECT COUNT(*) AS total, COALESCE(SUM(v.size_bytes), 0) AS bytes
+       ${baseFilter.fromSql}
+       WHERE ${baseFilter.whereSql}`,
+    ).get(...baseFilter.params) as { total: number; bytes: number };
 
     const hasMlFilters =
       (input.category && input.category !== 'all') ||
@@ -283,27 +303,13 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
       (input.status && input.status !== 'valid');
 
     // 2. Dynamic contextualized facets
-    const formatRows =
-      !baseFilter.ftsQuery &&
-      (!input.aspectRatio || input.aspectRatio === 'all') &&
-      (!input.folderId || input.folderId === 'all') &&
-      !input.tag?.trim() &&
-      !input.favorites &&
-      !hasMlFilters
-        ? (stmt(
-            `SELECT format_key, video_count AS count
-             FROM v_user_format_distribution
-             WHERE user_id = ?`,
-          ).all(userId) as Array<{ format_key: string; count: number }>)
-        : (() => {
-            const formatFacetWhere = buildWhereClause(userId, { ...input, format: 'all' });
-            return stmt(
-              `SELECT COALESCE(v.format_key, '1080P') AS format_key, COUNT(*) AS count
-               ${formatFacetWhere.fromSql}
-               WHERE ${formatFacetWhere.whereSql}
-               GROUP BY COALESCE(v.format_key, '1080P')`,
-            ).all(...formatFacetWhere.params) as Array<{ format_key: string; count: number }>;
-          })();
+    const formatFacetWhere = buildWhereClause(userId, { ...input, format: 'all' });
+    const formatRows = stmt(
+      `SELECT COALESCE(v.format_key, '1080P') AS format_key, COUNT(*) AS count
+       ${formatFacetWhere.fromSql}
+       WHERE ${formatFacetWhere.whereSql}
+       GROUP BY COALESCE(v.format_key, '1080P')`,
+    ).all(...formatFacetWhere.params) as Array<{ format_key: string; count: number }>;
 
     const formatCounts: Record<string, number> = {
       all: 0,
@@ -472,7 +478,11 @@ export function queryCatalog(userId: string, input: CatalogQueryParams) {
 
       const rows = stmt(
         `SELECT v.*,
-                CASE WHEN fav.video_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite
+                CASE WHEN fav.video_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
+                (SELECT COUNT(*) FROM videos d
+                  WHERE d.user_id = v.user_id
+                    AND COALESCE(d.media_status, 'valid') = COALESCE(v.media_status, 'valid')
+                    AND ${contentKeySql('d')} = ${contentKeySql('v')}) AS versions_count
          ${baseFilter.fromSql}
          LEFT JOIN favorites fav ON fav.user_id = v.user_id AND fav.video_id = v.id
          WHERE ${baseFilter.whereSql}
@@ -728,7 +738,7 @@ export function autocompleteCatalog(userId: string, rawQuery: string): Autocompl
 }
 
 export function getSimilarVideos(userId: string, targetId: string): DriveVideo[] | null {
-  return ioCoordinator.dbRead('catalog:similar', (_conn, stmt) => {
+  return ioCoordinator.dbRead('catalog:versions', (_conn, stmt) => {
     const target = stmt('SELECT * FROM videos WHERE user_id = ? AND id = ? LIMIT 1').get(
       userId,
       targetId,
@@ -736,45 +746,22 @@ export function getSimilarVideos(userId: string, targetId: string): DriveVideo[]
 
     if (!target) return null;
 
-    const folderId = target.folder_id || '';
-    const formatKey = target.format_key || '';
-    const categoria = target.categoria_agrupamento || '';
-    const nomePrincipal = target.nome_principal || '';
-
-    // Indexed CTE candidate pre-filtering (avoids full user table scan)
+    // Todas as versões do mesmo vídeo (mesmo nome base + duração), em qualquer proporção.
+    // O formato normal (4K/1080P/16:9) vem primeiro e, no empate, o maior arquivo.
     const rows = stmt(
-      `WITH candidates AS (
-         SELECT id FROM (SELECT id FROM videos WHERE user_id = ? AND categoria_agrupamento = ? AND ? != '' AND id != ? LIMIT 30)
-         UNION
-         SELECT id FROM (SELECT id FROM videos WHERE user_id = ? AND nome_principal = ? AND ? != '' AND id != ? LIMIT 30)
-         UNION
-         SELECT id FROM (SELECT id FROM videos WHERE user_id = ? AND folder_id = ? AND ? != '' AND id != ? LIMIT 30)
-         UNION
-         SELECT id FROM (SELECT id FROM videos WHERE user_id = ? AND format_key = ? AND ? != '' AND id != ? LIMIT 20)
-       )
-       SELECT v.*,
-         CASE WHEN f.video_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
-         (CASE WHEN v.categoria_agrupamento = ? AND ? != '' THEN 4 ELSE 0 END) +
-         (CASE WHEN v.nome_principal = ? AND ? != '' THEN 3 ELSE 0 END) +
-         (CASE WHEN v.folder_id = ? AND ? != '' THEN 2 ELSE 0 END) +
-         (CASE WHEN v.format_key = ? AND ? != '' THEN 1 ELSE 0 END) AS score
-       FROM candidates c
-       JOIN videos v ON v.user_id = ? AND v.id = c.id
+      `SELECT v.*,
+              CASE WHEN f.video_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite
+       FROM videos v
        LEFT JOIN favorites f ON f.user_id = v.user_id AND f.video_id = v.id
-       WHERE COALESCE(v.media_status, 'valid') = 'valid'
-       ORDER BY score DESC, COALESCE(v.created_time, v.modified_time) DESC
-       LIMIT 10`,
-    ).all(
-      userId, categoria, categoria, targetId,
-      userId, nomePrincipal, nomePrincipal, targetId,
-      userId, folderId, folderId, targetId,
-      userId, formatKey, formatKey, targetId,
-      categoria, categoria,
-      nomePrincipal, nomePrincipal,
-      folderId, folderId,
-      formatKey, formatKey,
-      userId,
-    ) as any[];
+       WHERE v.user_id = ?
+         AND v.id != ?
+         AND COALESCE(v.media_status, 'valid') = 'valid'
+         AND ${contentKeySql('v')} = (
+           SELECT ${contentKeySql('t')} FROM videos t WHERE t.user_id = ? AND t.id = ? LIMIT 1
+         )
+       ORDER BY ${normalFormatPrioritySql('v')} ASC, v.size_bytes DESC, LOWER(v.name) ASC
+       LIMIT 40`,
+    ).all(userId, targetId, userId, targetId) as any[];
 
     return rows.map(mapVideo);
   });

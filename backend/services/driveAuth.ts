@@ -106,17 +106,17 @@ export function getDriveAuthStatus(userId: string): DriveAuthStatus {
   };
 }
 
-export async function getValidDriveAccessToken(
-  userId: string,
-  forceRefresh = false,
-): Promise<string> {
-  if (!forceRefresh) {
-    const cached = getCachedToken(userId);
-    if (cached) return cached;
-  } else {
-    tokenCache.delete(userId);
-  }
+const inflightTokenRequests = new Map<string, Promise<string>>();
 
+export type DriveTokenProvider = (userId: string, forceRefresh: boolean) => Promise<string>;
+let tokenProviderOverride: DriveTokenProvider | null = null;
+
+/** Permite que o worker de mídia peça o token ao processo principal em vez de falar com o banco. */
+export function setDriveTokenProvider(provider: DriveTokenProvider | null): void {
+  tokenProviderOverride = provider;
+}
+
+async function fetchFreshDriveAccessToken(userId: string): Promise<string> {
   const status = getDriveAuthStatus(userId);
   if (!status.hasDriveScope) {
     throw new DriveAuthError('Escopo de leitura do Google Drive não concedido. Conecte o Google Drive.');
@@ -160,6 +160,30 @@ export async function getValidDriveAccessToken(
     });
     throw new DriveAuthError('Sua autorização com o Google Drive expirou ou foi revogada. Reconecte o Drive.');
   }
+}
+
+export async function getValidDriveAccessToken(
+  userId: string,
+  forceRefresh = false,
+): Promise<string> {
+  if (tokenProviderOverride) return tokenProviderOverride(userId, forceRefresh);
+
+  if (!forceRefresh) {
+    const cached = getCachedToken(userId);
+    if (cached) return cached;
+  } else {
+    tokenCache.delete(userId);
+  }
+
+  // Single-flight: streams simultâneos com token expirado compartilham um único refresh
+  const inflight = inflightTokenRequests.get(userId);
+  if (inflight) return inflight;
+
+  const request = fetchFreshDriveAccessToken(userId).finally(() => {
+    inflightTokenRequests.delete(userId);
+  });
+  inflightTokenRequests.set(userId, request);
+  return request;
 }
 
 export function disconnectDrive(userId: string): void {

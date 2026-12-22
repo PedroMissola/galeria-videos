@@ -8,6 +8,15 @@ import { getDatabaseHealthSnapshot } from '../database/enterpriseSchema.js';
 import { ioCoordinator } from '../database/ioCoordinator.js';
 import { userRateLimit } from '../middlewares/rateLimit.js';
 import { resourceGuard } from '../runtime/resourceGuard.js';
+import { streamMetrics } from '../runtime/streamMetrics.js';
+import {
+  MAX_CONCURRENT_MEDIA_STREAMS,
+  STREAM_BUFFER_BYTES,
+  STREAM_PREBUFFER_BYTES,
+} from '../services/mediaService.js';
+import { getMediaCacheStats } from '../services/mediaPrefixCache.js';
+import { getFaststartStats } from '../services/mediaFaststart.js';
+import { mediaWorkerHost } from '../runtime/mediaWorkerHost.js';
 
 const router = Router();
 
@@ -92,10 +101,24 @@ router.get('/deep', requireHealthDeepAccess, async (_req, res) => {
     } catch {}
   }
 
+  const workerStats = await mediaWorkerHost.getStats().catch(() => null);
+
   res.json({
     ok: dbOk && driveOk,
     db: { ok: dbOk, sizeBytes, walSizeBytes, snapshot },
     drive: { ok: driveOk, latencyMs },
+    streams: workerStats?.streams ?? {
+      ...streamMetrics.getSnapshot(),
+      limits: {
+        maxConcurrent: MAX_CONCURRENT_MEDIA_STREAMS,
+        driveBackoffRemainingMs: resourceGuard.getDriveBackoffRemainingMs(),
+        bufferBytes: STREAM_BUFFER_BYTES,
+        prebufferBytes: STREAM_PREBUFFER_BYTES,
+      },
+    },
+    mediaCache: workerStats?.mediaCache ?? (await getMediaCacheStats().catch(() => null)),
+    faststart: workerStats?.faststart ?? (await getFaststartStats().catch(() => null)),
+    mediaWorker: { ready: mediaWorkerHost.isReady(), port: mediaWorkerHost.getPort() },
     uptime: Math.floor(process.uptime()),
     version: '1.0.0',
   });

@@ -45,6 +45,8 @@ export function LiveView() {
   const [videoDuration, setVideoDuration] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastVideoIdRef = useRef<string | null>(null);
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeConfig: StudioVideoConfig = state?.videoConfig ?? DEFAULT_STUDIO_CONFIG;
 
@@ -56,6 +58,33 @@ export function LiveView() {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
+  }, []);
+
+  // Reconexão automática com espera progressiva quando o stream cai ou para de receber dados
+  const scheduleReconnect = () => {
+    if (retryTimerRef.current) return;
+    const attempt = retryCountRef.current;
+    const delayMs = Math.min(15000, 2000 * Math.pow(2, attempt));
+    retryCountRef.current = attempt + 1;
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null;
+      const el = videoRef.current;
+      if (!el || !el.src) return;
+      el.src = el.src;
+      el.load();
+      if (state?.isPlaying) {
+        el.play().catch(() => {});
+      }
+    }, delayMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -171,6 +200,11 @@ export function LiveView() {
 
     if (state.videoId && state.videoId !== lastVideoIdRef.current && state.mediaUrl) {
       lastVideoIdRef.current = state.videoId;
+      retryCountRef.current = 0;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       const mediaUrlObj = new URL(state.mediaUrl, window.location.origin);
       mediaUrlObj.searchParams.set('v', state.videoId);
       v.src =
@@ -288,6 +322,15 @@ export function LiveView() {
               videoRef.current.pause();
             }
           }}
+          onPlaying={() => {
+            retryCountRef.current = 0;
+            if (retryTimerRef.current) {
+              clearTimeout(retryTimerRef.current);
+              retryTimerRef.current = null;
+            }
+          }}
+          onError={() => scheduleReconnect()}
+          onStalled={() => scheduleReconnect()}
         />
 
         {/* Safe Area Guides */}

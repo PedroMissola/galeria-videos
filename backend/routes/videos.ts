@@ -12,6 +12,8 @@ import {
 } from '../services/catalogService.js';
 
 const router = Router();
+// Versão da lógica de consulta do catálogo: mudar aqui invalida o ETag guardado no navegador.
+const CATALOG_QUERY_LOGIC_VERSION = 3;
 router.use(...authedMiddleware);
 
 // GET /api/videos — server-side FTS5 search, filtering, sorting, grouping, facets & pagination
@@ -20,7 +22,7 @@ router.get('/', (req: AuthedRequest, res) => {
   const catalogVersion = getCatalogVersion(userId);
   const queryHash = crypto
     .createHash('sha1')
-    .update(`${userId}:${req.originalUrl}`)
+    .update(`${CATALOG_QUERY_LOGIC_VERSION}:${userId}:${req.originalUrl}`)
     .digest('hex')
     .slice(0, 12);
   const etag = `W/"v${catalogVersion}-${queryHash}"`;

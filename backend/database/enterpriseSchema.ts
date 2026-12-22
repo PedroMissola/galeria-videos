@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { logger } from '../utils/logger.js';
+import { contentKeySql } from '../services/contentKey.js';
 
 export interface DbReadWriteMetrics {
   totalReads: number;
@@ -244,6 +245,8 @@ export function applyEnterpriseSchema(database: Database.Database): void {
   // 3. Strategic covering & expression indexes
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_videos_user_dup_sig ON videos(user_id, dup_signature);
+    DROP INDEX IF EXISTS idx_videos_user_content_key;
+    CREATE INDEX IF NOT EXISTS idx_videos_user_content_key_v2 ON videos(user_id, ${contentKeySql('')});
     CREATE INDEX IF NOT EXISTS idx_videos_user_nome_prin ON videos(user_id, nome_principal);
     CREATE INDEX IF NOT EXISTS idx_videos_user_cat_created ON videos(user_id, categoria_agrupamento, created_time DESC);
     CREATE INDEX IF NOT EXISTS idx_videos_user_duration ON videos(user_id, duration_seconds DESC);
