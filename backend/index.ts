@@ -19,6 +19,9 @@ const MEDIA_METRICS_LOG_MINUTES = (() => {
   return raw >= 0 ? raw : 5;
 })();
 
+import { getHlsStats } from './services/mediaHls.js';
+import { getMirrorStats } from './services/mediaMirror.js';
+
 let mediaMetricsTimer: NodeJS.Timeout | null = null;
 
 /**
@@ -40,6 +43,9 @@ function startMediaMetricsLogger(): void {
         avgTtfbMs: streams.avgTtfbMs,
         totalBytes: streams.totalBytes,
         driveBackoffRemainingMs: resourceGuard.getDriveBackoffRemainingMs(),
+        rebuffer: streamMetrics.getRebufferSnapshot(),
+        hls: await getHlsStats().catch(() => null),
+        mirror: getMirrorStats(),
         mediaCache: stats?.mediaCache
           ? {
               entries: stats.mediaCache.entries,

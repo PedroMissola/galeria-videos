@@ -240,6 +240,15 @@ export function applyEnterpriseSchema(database: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_db_audit_created ON db_audit_log(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_db_audit_type_created ON db_audit_log(event_type, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS video_mirrors (
+      user_id    TEXT NOT NULL,
+      video_id   TEXT NOT NULL,
+      url        TEXT NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      PRIMARY KEY (user_id, video_id),
+      FOREIGN KEY (user_id) REFERENCES users(sub) ON DELETE CASCADE
+    );
   `);
 
   // 3. Strategic covering & expression indexes
@@ -402,6 +411,7 @@ export function applyEnterpriseSchema(database: Database.Database): void {
       DELETE FROM favorites WHERE user_id = old.user_id AND video_id = old.id;
       DELETE FROM ndi_playlist WHERE user_id = old.user_id AND video_id = old.id;
       DELETE FROM video_pipeline_metadata WHERE user_id = old.user_id AND video_id = old.id;
+      DELETE FROM video_mirrors WHERE user_id = old.user_id AND video_id = old.id;
     END;
   `);
 

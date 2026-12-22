@@ -21,6 +21,7 @@ import {
   MEDIA_PREFIX_MAX_BYTES,
 } from './mediaPrefixCache.js';
 import { faststartPath, getFaststartSize, maybeEnqueueFaststart } from './mediaFaststart.js';
+import { getMirrorSource } from './mediaMirror.js';
 
 const MAX_CACHED_THUMBS = 1500;
 const MAX_THUMB_BYTES = 5 * 1024 * 1024;
@@ -212,6 +213,60 @@ function normalizeThumbWidth(rawWidth: number): number {
   return 1200;
 }
 
+interface UpstreamSource {
+  label: string;
+  needsToken: boolean;
+  buildUrl: () => string;
+  headers: (token: string | null) => Record<string, string>;
+}
+
+function driveFileUrl(fileId: string): string {
+  return `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+    fileId,
+  )}?alt=media&supportsAllDrives=true`;
+}
+
+/**
+ * Fontes de entrega do vídeo, em ordem de preferência: o Drive (primária) e, quando
+ * configurado, o espelho (segunda fonte) usado se a primária falhar.
+ */
+async function resolveUpstreamSources(
+  ownerUserId: string,
+  videoId: string,
+): Promise<UpstreamSource[]> {
+  const primary: UpstreamSource = {
+    label: 'drive',
+    needsToken: true,
+    buildUrl: () => driveFileUrl(videoId),
+    headers: (token) => ({ Authorization: `Bearer ${token}`, Accept: '*/*' }),
+  };
+
+  const mirror = await getMirrorSource(ownerUserId, videoId).catch(() => null);
+  if (!mirror) return [primary];
+
+  if (mirror.kind === 'drive') {
+    return [
+      primary,
+      {
+        label: mirror.label,
+        needsToken: true,
+        buildUrl: () => driveFileUrl(mirror.fileId),
+        headers: (token) => ({ Authorization: `Bearer ${token}`, Accept: '*/*' }),
+      },
+    ];
+  }
+
+  return [
+    primary,
+    {
+      label: mirror.label,
+      needsToken: false,
+      buildUrl: () => mirror.url,
+      headers: () => ({ Accept: '*/*' }),
+    },
+  ];
+}
+
 export async function streamVideoFromDrive(opts: {
   req: Request;
   res: Response;
@@ -268,12 +323,20 @@ export async function streamVideoFromDrive(opts: {
   }
   const rawRange = rawRangeHeader ? normalizeRangeHeader(rawRangeHeader) : '';
 
-  const abortController = new AbortController();
+  // Abort do cliente (conexão fechada) e abort por tentativa (timeout de primeiro byte/inatividade)
+  const clientAbort = new AbortController();
   let abortReason: 'client' | 'timeout' | null = null;
-  const abortUpstream = (reason: 'client' | 'timeout') => {
-    if (abortController.signal.aborted) return;
-    abortReason = reason;
-    abortController.abort();
+  let attemptController: AbortController | null = null;
+  const abortClient = () => {
+    if (clientAbort.signal.aborted) return;
+    abortReason = 'client';
+    clientAbort.abort();
+    attemptController?.abort();
+  };
+  const abortAttempt = () => {
+    if (abortReason === 'client') return;
+    abortReason = 'timeout';
+    attemptController?.abort();
   };
 
   let firstByteTimer: NodeJS.Timeout | null = null;
@@ -290,12 +353,12 @@ export async function streamVideoFromDrive(opts: {
   };
   const armIdleTimer = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => abortUpstream('timeout'), DRIVE_IDLE_TIMEOUT_MS);
+    idleTimer = setTimeout(() => abortAttempt(), DRIVE_IDLE_TIMEOUT_MS);
   };
 
   // A desconexão do OBS/browser chega em res 'close'; req 'close' pode disparar antes do fim do corpo
   const onResClose = () => {
-    if (!res.writableEnded) abortUpstream('client');
+    if (!res.writableEnded) abortClient();
   };
   res.on('close', onResClose);
   const streamHandle = streamMetrics.begin(videoId);
@@ -403,6 +466,8 @@ export async function streamVideoFromDrive(opts: {
       // O range pedido passa do prefixo: busca o restante no Drive
       armIdleTimer();
       const fetchRest = async (forceRefresh: boolean) => {
+        attemptController = new AbortController();
+        if (clientAbort.signal.aborted) attemptController.abort();
         const token = await getValidDriveAccessToken(ownerUserId, forceRefresh);
         return fetch(driveUrl, {
           headers: {
@@ -410,7 +475,7 @@ export async function streamVideoFromDrive(opts: {
             Accept: '*/*',
             Range: `bytes=${cachedPrefixSize}-${cachePlan.end}`,
           },
-          signal: abortController.signal,
+          signal: attemptController.signal,
         });
       };
 
@@ -463,52 +528,90 @@ export async function streamVideoFromDrive(opts: {
       return;
     }
 
-    const fetchUpstream = async (forceRefresh: boolean) => {
+    const sources = await resolveUpstreamSources(ownerUserId, videoId);
+    const fetchFromSource = async (
+      source: UpstreamSource,
+      forceRefresh: boolean,
+    ): Promise<globalThis.Response> => {
+      attemptController = new AbortController();
+      if (clientAbort.signal.aborted) attemptController.abort();
       if (firstByteTimer) clearTimeout(firstByteTimer);
-      firstByteTimer = setTimeout(() => abortUpstream('timeout'), DRIVE_FIRST_BYTE_TIMEOUT_MS);
-      const token = await getValidDriveAccessToken(ownerUserId, forceRefresh);
-      const headers: Record<string, string> = {
-        Authorization: `Bearer ${token}`,
-        Accept: '*/*',
-      };
-      if (rawRange) {
-        headers.Range = rawRange;
-      }
-      return fetch(driveUrl, { headers, signal: abortController.signal });
+      firstByteTimer = setTimeout(() => abortAttempt(), DRIVE_FIRST_BYTE_TIMEOUT_MS);
+      const token = source.needsToken
+        ? await getValidDriveAccessToken(ownerUserId, forceRefresh)
+        : null;
+      const headers = source.headers(token);
+      if (rawRange) headers.Range = rawRange;
+      return fetch(source.buildUrl(), { headers, signal: attemptController.signal });
     };
 
-    let driveRes = await fetchUpstream(false);
-    if (driveRes.status === 401) {
-      await driveRes.body?.cancel().catch(() => {});
-      driveRes = await fetchUpstream(true);
-    }
-    if (firstByteTimer) {
-      clearTimeout(firstByteTimer);
-      firstByteTimer = null;
-    }
-    armIdleTimer();
+    let driveRes: globalThis.Response | null = null;
+    let lastError: { status: number; statusText: string } | null = null;
 
-    if (!driveRes.ok && driveRes.status !== 206) {
-      await driveRes.body?.cancel().catch(() => {});
-      if (driveRes.status === 429 || driveRes.status >= 500) {
-        const retryAfterHeader = driveRes.headers.get('retry-after');
-        const retryAfterMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : 0;
-        resourceGuard.reportDriveBackoff(Math.max(retryAfterMs || 0, 5000));
+    for (const source of sources) {
+      try {
+        let candidate = await fetchFromSource(source, false);
+        if (candidate.status === 401 && source.needsToken) {
+          await candidate.body?.cancel().catch(() => {});
+          candidate = await fetchFromSource(source, true);
+        }
+        if (firstByteTimer) {
+          clearTimeout(firstByteTimer);
+          firstByteTimer = null;
+        }
+        if (candidate.ok || candidate.status === 206) {
+          driveRes = candidate;
+          abortReason = null;
+          break;
+        }
+        await candidate.body?.cancel().catch(() => {});
+        if (candidate.status === 429 || candidate.status >= 500) {
+          const retryAfterHeader = candidate.headers.get('retry-after');
+          const retryAfterMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : 0;
+          resourceGuard.reportDriveBackoff(Math.max(retryAfterMs || 0, 5000));
+        }
+        logger.warn('Fonte de mídia retornou erro', {
+          source: source.label,
+          status: candidate.status,
+          videoId,
+          ownerUserId,
+        });
+        lastError = { status: candidate.status, statusText: candidate.statusText };
+      } catch (err) {
+        if (firstByteTimer) {
+          clearTimeout(firstByteTimer);
+          firstByteTimer = null;
+        }
+        if (abortReason === 'client') throw err;
+        logger.warn('Fonte de mídia falhou', {
+          source: source.label,
+          videoId,
+          ownerUserId,
+          error: (err as Error)?.message || String(err),
+        });
+        lastError = {
+          status: 504,
+          statusText: 'Tempo limite ao aguardar resposta do Google Drive.',
+        };
       }
-      logger.warn('Google Drive media stream returned error', {
-        status: driveRes.status,
-        videoId,
-        ownerUserId,
-      });
+    }
+
+    if (!driveRes) {
+      if (abortReason === 'client') {
+        streamHandle.finish('client_closed', res.statusCode);
+        return;
+      }
+      const failure = lastError ?? { status: 502, statusText: 'Falha ao transmitir vídeo.' };
       if (!res.headersSent) {
-        res.status(driveRes.status).json({
-          error: `Google Drive API (${driveRes.status}): ${driveRes.statusText}`,
+        res.status(failure.status).json({
+          error: `Google Drive API (${failure.status}): ${failure.statusText}`,
         });
       }
-      streamHandle.finish('drive_error', driveRes.status);
+      streamHandle.finish(failure.status === 504 ? 'timeout' : 'drive_error', failure.status);
       return;
     }
 
+    armIdleTimer();
     streamHandle.markFirstByte();
 
     const contentType = driveRes.headers.get('content-type') || videoRow.mime_type || 'video/mp4';
@@ -591,7 +694,7 @@ export async function streamVideoFromDrive(opts: {
     }
 
     const isClientAbort =
-      abortController.signal.aborted ||
+      clientAbort.signal.aborted ||
       err?.name === 'AbortError' ||
       err?.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
       err?.code === 'ECONNRESET';

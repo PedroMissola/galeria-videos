@@ -6,6 +6,17 @@ import { db } from '../database/db.js';
 import { mediaWorkerHost } from '../runtime/mediaWorkerHost.js';
 import { resourceGuard } from '../runtime/resourceGuard.js';
 import { logger } from '../utils/logger.js';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { streamMetrics } from '../runtime/streamMetrics.js';
+import {
+  ensureHls,
+  hlsPlaylistPath,
+  hlsSegmentPath,
+  waitForHlsPlaylist,
+  HLS_MAX_FILE_BYTES,
+} from '../services/mediaHls.js';
+import { clearMirrorSource, getMirrorSource, setMirrorSource } from '../services/mediaMirror.js';
 
 const router = Router();
 router.use(...authedMiddleware);
@@ -145,6 +156,123 @@ router.get('/:id/thumbnail', async (req: AuthedRequest, res) => {
     videoId: req.params.id,
     width,
   });
+});
+
+// ---------------------------------------------------------------------------
+// HLS segmentado: playlist e segmentos gerados localmente a partir do Drive
+// ---------------------------------------------------------------------------
+
+// GET /api/media/:id/hls/index.m3u8 — playlist HLS (dispara a segmentação sob demanda)
+router.get('/:id/hls/index.m3u8', async (req: AuthedRequest, res) => {
+  const ownerUserId = req.user!.id;
+  const videoId = req.params.id;
+
+  const videoRow = db
+    .prepare('SELECT id, size_bytes FROM videos WHERE user_id = ? AND id = ? LIMIT 1')
+    .get(ownerUserId, videoId) as { id: string; size_bytes?: number } | undefined;
+
+  if (!videoRow) {
+    res.status(404).json({ error: 'Vídeo não encontrado no catálogo do usuário.' });
+    return;
+  }
+
+  const sizeBytes = Number(videoRow.size_bytes) || 0;
+  if (sizeBytes > HLS_MAX_FILE_BYTES) {
+    res.status(503).json({
+      error: 'Vídeo grande demais para segmentação HLS.',
+      code: 'HLS_TOO_LARGE',
+    });
+    return;
+  }
+
+  ensureHls({ ownerUserId, videoId, sizeBytes });
+  const ready = await waitForHlsPlaylist(ownerUserId, videoId);
+
+  if (!ready) {
+    res.setHeader('Retry-After', '5');
+    res.status(503).json({ error: 'Playlist HLS ainda não disponível.', code: 'HLS_NOT_READY' });
+    return;
+  }
+
+  const playlist = await fsp
+    .readFile(hlsPlaylistPath(ownerUserId, videoId), 'utf8')
+    .catch(() => null);
+
+  if (!playlist) {
+    res.setHeader('Retry-After', '5');
+    res.status(503).json({ error: 'Playlist HLS ainda não disponível.', code: 'HLS_NOT_READY' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(playlist);
+});
+
+// GET /api/media/:id/hls/:segment — segmento .ts já gerado
+router.get('/:id/hls/:segment', (req: AuthedRequest, res) => {
+  const ownerUserId = req.user!.id;
+  const segmentPath = hlsSegmentPath(ownerUserId, req.params.id, req.params.segment);
+
+  if (!segmentPath) {
+    res.status(400).json({ error: 'Segmento inválido.' });
+    return;
+  }
+
+  if (!fs.existsSync(segmentPath)) {
+    res.setHeader('Retry-After', '2');
+    res.status(404).json({ error: 'Segmento ainda não gerado.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'video/mp2t');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(segmentPath, (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Rebuffer: o player reporta quanto tempo ficou travado
+// ---------------------------------------------------------------------------
+
+router.post('/:id/rebuffer', (req: AuthedRequest, res) => {
+  const durationMs = Number((req.body ?? {}).durationMs);
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    res.status(400).json({ error: 'durationMs inválido.' });
+    return;
+  }
+
+  streamMetrics.recordRebuffer(req.params.id, Math.min(durationMs, 600_000));
+  res.status(204).end();
+});
+
+// ---------------------------------------------------------------------------
+// Espelho: segunda fonte usada quando o Drive falha
+// ---------------------------------------------------------------------------
+
+router.get('/:id/mirror', async (req: AuthedRequest, res) => {
+  const mirror = await getMirrorSource(req.user!.id, req.params.id);
+  res.json({ mirror });
+});
+
+router.put('/:id/mirror', (req: AuthedRequest, res) => {
+  const rawUrl = String((req.body ?? {}).url || '').trim();
+  const mirror = setMirrorSource(req.user!.id, req.params.id, rawUrl);
+
+  if (!mirror) {
+    res.status(400).json({
+      error: 'URL de espelho inválida. Use https://... ou drive:<fileId>.',
+    });
+    return;
+  }
+
+  res.json({ mirror });
+});
+
+router.delete('/:id/mirror', (req: AuthedRequest, res) => {
+  clearMirrorSource(req.user!.id, req.params.id);
+  res.status(204).end();
 });
 
 export default router;

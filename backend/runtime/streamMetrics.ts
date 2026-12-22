@@ -26,7 +26,14 @@ export interface StreamHandle {
   finish(reason: StreamEndReason, status: number): void;
 }
 
+export interface RebufferEntry {
+  videoId: string;
+  durationMs: number;
+  at: number;
+}
+
 const MAX_RECENT = 20;
+const MAX_REBUFFER_VIDEOS = 50;
 
 class StreamMetrics {
   private activeCount = 0;
@@ -36,6 +43,11 @@ class StreamMetrics {
   private ttfbSamples = 0;
   private totalBytes = 0;
   private readonly recent: StreamSummaryEntry[] = [];
+  private rebufferEvents = 0;
+  private rebufferTotalMs = 0;
+  private rebufferMaxMs = 0;
+  private readonly recentRebuffers: RebufferEntry[] = [];
+  private readonly rebufferByVideo = new Map<string, { events: number; totalMs: number }>();
 
   begin(videoId: string): StreamHandle {
     const startedAt = Date.now();
@@ -87,6 +99,56 @@ class StreamMetrics {
           logger.warn('Media stream ended abnormally', { ...entry });
         }
       },
+    };
+  }
+
+  /** Registra um travamento reportado pelo player (tempo parado até voltar a tocar). */
+  recordRebuffer(videoId: string, durationMs: number): void {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) return;
+
+    this.rebufferEvents += 1;
+    this.rebufferTotalMs += durationMs;
+    if (durationMs > this.rebufferMaxMs) this.rebufferMaxMs = durationMs;
+
+    const entry: RebufferEntry = {
+      videoId,
+      durationMs: Math.round(durationMs),
+      at: Math.floor(Date.now() / 1000),
+    };
+    this.recentRebuffers.unshift(entry);
+    if (this.recentRebuffers.length > MAX_RECENT) this.recentRebuffers.length = MAX_RECENT;
+
+    const agg = this.rebufferByVideo.get(videoId) ?? { events: 0, totalMs: 0 };
+    agg.events += 1;
+    agg.totalMs += durationMs;
+    this.rebufferByVideo.set(videoId, agg);
+    if (this.rebufferByVideo.size > MAX_REBUFFER_VIDEOS) {
+      const oldest = this.rebufferByVideo.keys().next().value;
+      if (oldest !== undefined) this.rebufferByVideo.delete(oldest);
+    }
+
+    logger.info('Media rebuffer', { ...entry });
+  }
+
+  getRebufferSnapshot() {
+    const topVideos = [...this.rebufferByVideo.entries()]
+      .map(([videoId, agg]) => ({
+        videoId,
+        events: agg.events,
+        totalMs: Math.round(agg.totalMs),
+        avgMs: Math.round(agg.totalMs / agg.events),
+      }))
+      .sort((a, b) => b.totalMs - a.totalMs)
+      .slice(0, 10);
+
+    return {
+      events: this.rebufferEvents,
+      totalMs: Math.round(this.rebufferTotalMs),
+      maxMs: Math.round(this.rebufferMaxMs),
+      avgMs:
+        this.rebufferEvents > 0 ? Math.round(this.rebufferTotalMs / this.rebufferEvents) : null,
+      recent: [...this.recentRebuffers],
+      topVideos,
     };
   }
 

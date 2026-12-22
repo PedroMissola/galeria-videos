@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { DriveVideo } from '../../types';
 import { api } from '../../services/api';
+import Hls from 'hls.js';
 
 function getSafeDriveUrl(webViewLink: string | undefined, videoId: string): string {
   const fallback = `https://drive.google.com/file/d/${encodeURIComponent(videoId)}/view`;
@@ -109,6 +110,102 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, [playbackRate, video?.id, retryToken]);
 
+  // Entrega do vídeo: HLS segmentado quando disponível, com queda automática para o stream direto
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !video) return;
+
+    const directUrl = `/api/media/${encodeURIComponent(video.id)}/stream${
+      retryToken > 0 ? `?r=${retryToken}` : ''
+    }`;
+    const hlsUrl = `/api/media/${encodeURIComponent(video.id)}/hls/index.m3u8${
+      retryToken > 0 ? `?r=${retryToken}` : ''
+    }`;
+
+    let hls: Hls | null = null;
+    let disposed = false;
+
+    const fallbackToDirect = () => {
+      if (disposed) return;
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+      el.src = directUrl;
+      el.load();
+      el.play().catch(() => {});
+    };
+
+    if (Hls.isSupported()) {
+      hls = new Hls({ enableWorker: true, maxBufferLength: 30, backBufferLength: 30 });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        fallbackToDirect();
+      });
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(el);
+    } else {
+      el.src = directUrl;
+    }
+
+    return () => {
+      disposed = true;
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+    };
+  }, [video?.id, retryToken]);
+
+  // Monitoramento de rebuffer: mede o tempo travado e reporta ao backend
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !video) return;
+
+    let startedAt: number | null = null;
+
+    const markStart = () => {
+      if (el.currentTime <= 0) return;
+      if (startedAt === null) startedAt = Date.now();
+    };
+
+    const markEnd = () => {
+      if (startedAt === null) return;
+      const durationMs = Date.now() - startedAt;
+      startedAt = null;
+      if (durationMs < 300) return;
+
+      const payload = JSON.stringify({
+        durationMs: Math.round(durationMs),
+        positionSeconds: Math.round(el.currentTime),
+      });
+
+      try {
+        fetch(`/api/media/${encodeURIComponent(video.id)}/rebuffer`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+          credentials: 'same-origin',
+        }).catch(() => {});
+      } catch {
+        // métrica é acessória
+      }
+    };
+
+    el.addEventListener('waiting', markStart);
+    el.addEventListener('stalled', markStart);
+    el.addEventListener('playing', markEnd);
+    el.addEventListener('canplay', markEnd);
+
+    return () => {
+      el.removeEventListener('waiting', markStart);
+      el.removeEventListener('stalled', markStart);
+      el.removeEventListener('playing', markEnd);
+      el.removeEventListener('canplay', markEnd);
+    };
+  }, [video?.id, retryToken]);
+
   const toggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
@@ -164,7 +261,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   if (!video) return null;
 
-  const streamUrl = `/api/media/${encodeURIComponent(video.id)}/stream${retryToken > 0 ? `?r=${retryToken}` : ''}`;
   const posterUrl = `/api/media/${encodeURIComponent(video.id)}/thumbnail?w=1200`;
   const downloadUrl = `/api/media/${encodeURIComponent(video.id)}/download`;
 
@@ -321,7 +417,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <video
               key={`${video.id}-${retryToken}`}
               ref={videoRef}
-              src={streamUrl}
               poster={posterUrl}
               controls
               autoPlay

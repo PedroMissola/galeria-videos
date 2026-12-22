@@ -19,4 +19,5 @@ export const DB_WAL_PATH = path.join(DATA_DIR, 'gallery.db-wal');
 export const THUMB_CACHE_DIR = path.join(DATA_DIR, 'thumbnails');
 export const MEDIA_CACHE_DIR = path.join(DATA_DIR, 'media-cache');
 export const MEDIA_FASTSTART_DIR = path.join(DATA_DIR, 'media-faststart');
+export const MEDIA_HLS_DIR = path.join(DATA_DIR, 'media-hls');
 export const FRONTEND_DIST_DIR = path.join(PROJECT_ROOT, 'dist', 'frontend');

@@ -16,6 +16,8 @@ import {
 } from '../services/mediaService.js';
 import { getMediaCacheStats } from '../services/mediaPrefixCache.js';
 import { getFaststartStats } from '../services/mediaFaststart.js';
+import { getHlsStats } from '../services/mediaHls.js';
+import { getMirrorStats } from '../services/mediaMirror.js';
 import { mediaWorkerHost } from '../runtime/mediaWorkerHost.js';
 
 const router = Router();
@@ -118,6 +120,9 @@ router.get('/deep', requireHealthDeepAccess, async (_req, res) => {
     },
     mediaCache: workerStats?.mediaCache ?? (await getMediaCacheStats().catch(() => null)),
     faststart: workerStats?.faststart ?? (await getFaststartStats().catch(() => null)),
+    rebuffer: streamMetrics.getRebufferSnapshot(),
+    hls: await getHlsStats().catch(() => null),
+    mirror: getMirrorStats(),
     mediaWorker: { ready: mediaWorkerHost.isReady(), port: mediaWorkerHost.getPort() },
     uptime: Math.floor(process.uptime()),
     version: '1.0.0',
