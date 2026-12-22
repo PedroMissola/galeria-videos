@@ -3,19 +3,146 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { db } from '../database/db.js';
 import { logger } from '../utils/logger.js';
 import { THUMB_CACHE_DIR } from '../config/paths.js';
 import { DriveAuthError, getValidDriveAccessToken } from './driveAuth.js';
 import { resourceGuard } from '../runtime/resourceGuard.js';
+import { streamMetrics } from '../runtime/streamMetrics.js';
 import { eventBus } from '../runtime/eventBus.js';
+import { createJitterBuffer } from '../runtime/streamBuffer.js';
+import {
+  getCachedPrefixSize,
+  writeCachedPrefix,
+  prefixCachePath,
+  MIN_PREFIX_BYTES,
+  MEDIA_PREFIX_MAX_BYTES,
+} from './mediaPrefixCache.js';
+import { faststartPath, getFaststartSize, maybeEnqueueFaststart } from './mediaFaststart.js';
 
 const MAX_CACHED_THUMBS = 1500;
 const MAX_THUMB_BYTES = 5 * 1024 * 1024;
 const THUMB_BUCKETS = [480, 640, 960, 1200] as const;
 const VALID_RANGE_RE = /^bytes=\d*-\d*(,\s*\d*-\d*)*$/i;
+// O <video> do OBS/browser só entende um intervalo; múltiplos ranges geram multipart/byteranges
+const DRIVE_FIRST_BYTE_TIMEOUT_MS = 20_000;
+const DRIVE_IDLE_TIMEOUT_MS = 45_000;
+// Teto de transmissões simultâneas: protege a memória do processo contra picos
+export const MAX_CONCURRENT_MEDIA_STREAMS = (() => {
+  const raw = Number(process.env.MAX_CONCURRENT_MEDIA_STREAMS);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 8;
+})();
+
+// Buffer de jitter por stream (env opcional MEDIA_STREAM_BUFFER_MB, padrão 4 MB)
+export const STREAM_BUFFER_BYTES = (() => {
+  const raw = Number(process.env.MEDIA_STREAM_BUFFER_MB);
+  return (Number.isFinite(raw) && raw > 0 ? raw : 4) * 1024 * 1024;
+})();
+export const STREAM_PREBUFFER_BYTES = Math.min(STREAM_BUFFER_BYTES, 1024 * 1024);
+export const STREAM_PREBUFFER_MAX_WAIT_MS = 1500;
+
+function clientClosedError(): Error {
+  const err = new Error('client_closed');
+  err.name = 'AbortError';
+  return err;
+}
+
+/** Escreve um Readable na resposta respeitando backpressure (drain) e desconexão do cliente. */
+async function writeStreamToResponse(
+  src: Readable,
+  res: Response,
+  onBytes: (n: number) => void,
+): Promise<void> {
+  for await (const chunk of src) {
+    onBytes(chunk.length);
+    if (res.destroyed) throw clientClosedError();
+    if (!res.write(chunk)) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          res.off('drain', onDrain);
+          res.off('close', onClose);
+        };
+        const onDrain = () => {
+          cleanup();
+          resolve();
+        };
+        const onClose = () => {
+          cleanup();
+          reject(clientClosedError());
+        };
+        res.once('drain', onDrain);
+        res.once('close', onClose);
+      });
+    }
+  }
+}
+
+/**
+ * Decide se o range pedido pode ser atendido (total ou parcialmente) pelo prefixo em cache.
+ * Retorna null quando o cache não cobre o início pedido ou o range é de sufixo.
+ */
+function planPrefixCacheServe(
+  rawRange: string,
+  totalBytes: number,
+  cachedSize: number,
+): { start: number; end: number; partial: boolean; status: number } | null {
+  let start = 0;
+  let end = totalBytes - 1;
+  let hadRange = false;
+
+  if (rawRange) {
+    const match = /^bytes=(\d+)-(\d*)$/i.exec(rawRange);
+    if (!match) return null;
+    hadRange = true;
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : totalBytes - 1;
+  }
+
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  if (end < start) return null;
+  if (end > totalBytes - 1) end = totalBytes - 1;
+  if (start >= cachedSize) return null;
+
+  return { start, end, partial: end >= cachedSize, status: hadRange ? 206 : 200 };
+}
+
+function normalizeRangeHeader(header: string): string {
+  const first = header.replace(/^bytes=/i, '').split(',')[0]?.trim() || '';
+  return first ? `bytes=${first}` : '';
+}
+
+/** Interpreta um único intervalo (inclusive sufixo) contra o tamanho total do arquivo. */
+function parseSingleRange(
+  rawRange: string,
+  totalBytes: number,
+): { start: number; end: number; partial: boolean } | null {
+  if (totalBytes <= 0) return null;
+  if (!rawRange) return { start: 0, end: totalBytes - 1, partial: false };
+
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return null;
+
+  let start: number;
+  let end: number;
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalBytes - suffix);
+    end = totalBytes - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Number(rawEnd) : totalBytes - 1;
+  }
+
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  if (start > end || start >= totalBytes) return null;
+  if (end > totalBytes - 1) end = totalBytes - 1;
+  return { start, end, partial: true };
+}
 
 if (!fs.existsSync(THUMB_CACHE_DIR)) {
   fs.mkdirSync(THUMB_CACHE_DIR, { recursive: true });
@@ -91,35 +218,254 @@ export async function streamVideoFromDrive(opts: {
   ownerUserId: string;
   videoId: string;
   disposition: 'inline' | 'attachment';
+  /** Linha do catálogo já resolvida (usada pelo worker de mídia, que não consulta o banco). */
+  videoRow?: { id: string; name: string; mime_type?: string; size_bytes?: number };
 }): Promise<void> {
   const { req, res, ownerUserId, videoId, disposition } = opts;
 
-  const videoRow = db
-    .prepare('SELECT id, name, mime_type, size_bytes FROM videos WHERE user_id = ? AND id = ? LIMIT 1')
-    .get(ownerUserId, videoId) as
-    | { id: string; name: string; mime_type?: string; size_bytes?: number }
-    | undefined;
+  // Circuit breaker do Drive: com backoff ativo, recusa rápido em vez de enfileirar conexões
+  const driveBackoffMs = resourceGuard.getDriveBackoffRemainingMs();
+  if (driveBackoffMs > 0) {
+    const retryAfterSec = Math.max(1, Math.ceil(driveBackoffMs / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(503).json({
+      error: 'Google Drive em limite temporário. Tente novamente em instantes.',
+      code: 'DRIVE_BACKOFF',
+      retryAfterSeconds: retryAfterSec,
+    });
+    streamMetrics.begin(videoId).finish('circuit_open', 503);
+    return;
+  }
+
+  // Limite de transmissões simultâneas
+  if (resourceGuard.getActiveStreams() >= MAX_CONCURRENT_MEDIA_STREAMS) {
+    res.setHeader('Retry-After', '5');
+    res.status(503).json({
+      error: 'Limite de transmissões simultâneas atingido. Tente novamente em instantes.',
+      code: 'STREAM_LIMIT',
+    });
+    streamMetrics.begin(videoId).finish('stream_limit', 503);
+    return;
+  }
+
+  const videoRow =
+    opts.videoRow ??
+    (db
+      .prepare('SELECT id, name, mime_type, size_bytes FROM videos WHERE user_id = ? AND id = ? LIMIT 1')
+      .get(ownerUserId, videoId) as
+      | { id: string; name: string; mime_type?: string; size_bytes?: number }
+      | undefined);
 
   if (!videoRow) {
     res.status(404).json({ error: 'Vídeo não encontrado no catálogo do usuário.' });
     return;
   }
 
-  const rawRange = req.headers.range ? String(req.headers.range).trim() : '';
-  if (rawRange && !VALID_RANGE_RE.test(rawRange)) {
+  const rawRangeHeader = req.headers.range ? String(req.headers.range).trim() : '';
+  if (rawRangeHeader && !VALID_RANGE_RE.test(rawRangeHeader)) {
     res.status(416).json({ error: 'Cabeçalho Range inválido.' });
     return;
   }
+  const rawRange = rawRangeHeader ? normalizeRangeHeader(rawRangeHeader) : '';
 
   const abortController = new AbortController();
-  const onClose = () => abortController.abort();
-  req.on('close', onClose);
+  let abortReason: 'client' | 'timeout' | null = null;
+  const abortUpstream = (reason: 'client' | 'timeout') => {
+    if (abortController.signal.aborted) return;
+    abortReason = reason;
+    abortController.abort();
+  };
+
+  let firstByteTimer: NodeJS.Timeout | null = null;
+  let idleTimer: NodeJS.Timeout | null = null;
+  const clearTimers = () => {
+    if (firstByteTimer) {
+      clearTimeout(firstByteTimer);
+      firstByteTimer = null;
+    }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+  const armIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => abortUpstream('timeout'), DRIVE_IDLE_TIMEOUT_MS);
+  };
+
+  // A desconexão do OBS/browser chega em res 'close'; req 'close' pode disparar antes do fim do corpo
+  const onResClose = () => {
+    if (!res.writableEnded) abortUpstream('client');
+  };
+  res.on('close', onResClose);
+  const streamHandle = streamMetrics.begin(videoId);
   resourceGuard.beginStream();
+  let prefixCapture: { chunks: Buffer[]; bytes: number } | null = null;
 
   try {
     const driveUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(videoId)}?alt=media&supportsAllDrives=true`;
 
+    // Arquivo remuxado com faststart (moov no início): entrega direto do disco, sem Drive
+    const totalBytes = Number(videoRow.size_bytes) || 0;
+    const faststartSize = await getFaststartSize(ownerUserId, videoId).catch(() => 0);
+    if (faststartSize > 0) {
+      const plan = parseSingleRange(rawRange, faststartSize);
+      if (!plan) {
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${faststartSize}`);
+        res.json({ error: 'Intervalo solicitado fora do arquivo.' });
+        streamHandle.finish('completed', 416);
+        return;
+      }
+
+      const fsPath = faststartPath(ownerUserId, videoId);
+      const fsName = videoRow.name || `video-${videoId}.mp4`;
+      const fsSafeAscii = fsName.replace(/["\r\n]/g, '');
+      const fsEncoded = encodeURIComponent(fsName);
+
+      res.status(plan.partial ? 206 : 200);
+      res.setHeader('Content-Type', videoRow.mime_type || 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Length', String(plan.end - plan.start + 1));
+      if (plan.partial) {
+        res.setHeader('Content-Range', `bytes ${plan.start}-${plan.end}/${faststartSize}`);
+      }
+      res.setHeader(
+        'Content-Disposition',
+        disposition === 'attachment'
+          ? `attachment; filename="${fsSafeAscii}"; filename*=UTF-8''${fsEncoded}`
+          : `inline; filename="${fsSafeAscii}"; filename*=UTF-8''${fsEncoded}`,
+      );
+
+      streamHandle.markFirstByte();
+      // Atualiza o mtime para o LRU do cache de faststart
+      fsp.utimes(fsPath, new Date(), new Date()).catch(() => {});
+
+      const faststartStream = fs.createReadStream(fsPath, {
+        start: plan.start,
+        end: plan.end,
+      });
+      await writeStreamToResponse(faststartStream, res, (n) => streamHandle.addBytes(n));
+      res.end();
+      streamHandle.finish('completed', res.statusCode);
+      return;
+    }
+
+    // Sem faststart ainda: enfileira o remux (roda em segundo plano, fora do horário de pico)
+    if (totalBytes > 0) {
+      maybeEnqueueFaststart({ ownerUserId, videoId, sizeBytes: totalBytes });
+    }
+
+    // Cache de prefixo: se os primeiros MB do vídeo já estão em disco, serve deles
+    const cachedPrefixSize =
+      totalBytes > 0 ? await getCachedPrefixSize(ownerUserId, videoId).catch(() => 0) : 0;
+    const cachePlan =
+      cachedPrefixSize > 0 ? planPrefixCacheServe(rawRange, totalBytes, cachedPrefixSize) : null;
+
+    if (cachePlan) {
+      const cachePath = prefixCachePath(ownerUserId, videoId);
+      const cacheContentType = videoRow.mime_type || 'video/mp4';
+      const cacheFileName = videoRow.name || `video-${videoId}.mp4`;
+      const cacheSafeAscii = cacheFileName.replace(/["\r\n]/g, '');
+      const cacheEncoded = encodeURIComponent(cacheFileName);
+
+      res.status(cachePlan.status);
+      res.setHeader('Content-Type', cacheContentType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Length', String(cachePlan.end - cachePlan.start + 1));
+      if (cachePlan.status === 206) {
+        res.setHeader('Content-Range', `bytes ${cachePlan.start}-${cachePlan.end}/${totalBytes}`);
+      }
+      res.setHeader(
+        'Content-Disposition',
+        disposition === 'attachment'
+          ? `attachment; filename="${cacheSafeAscii}"; filename*=UTF-8''${cacheEncoded}`
+          : `inline; filename="${cacheSafeAscii}"; filename*=UTF-8''${cacheEncoded}`,
+      );
+
+      streamHandle.markFirstByte();
+
+      const prefixEnd = Math.min(cachePlan.end, cachedPrefixSize - 1);
+      const prefixStream = fs.createReadStream(cachePath, {
+        start: cachePlan.start,
+        end: prefixEnd,
+      });
+      await writeStreamToResponse(prefixStream, res, (n) => streamHandle.addBytes(n));
+
+      if (!cachePlan.partial) {
+        res.end();
+        streamHandle.finish('completed', cachePlan.status);
+        return;
+      }
+
+      // O range pedido passa do prefixo: busca o restante no Drive
+      armIdleTimer();
+      const fetchRest = async (forceRefresh: boolean) => {
+        const token = await getValidDriveAccessToken(ownerUserId, forceRefresh);
+        return fetch(driveUrl, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: '*/*',
+            Range: `bytes=${cachedPrefixSize}-${cachePlan.end}`,
+          },
+          signal: abortController.signal,
+        });
+      };
+
+      let restRes = await fetchRest(false);
+      if (restRes.status === 401) {
+        await restRes.body?.cancel().catch(() => {});
+        restRes = await fetchRest(true);
+      }
+
+      if (!restRes.ok && restRes.status !== 206) {
+        await restRes.body?.cancel().catch(() => {});
+        if (restRes.status === 429 || restRes.status >= 500) {
+          const retryAfterHeader = restRes.headers.get('retry-after');
+          const retryAfterMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : 0;
+          resourceGuard.reportDriveBackoff(Math.max(retryAfterMs || 0, 5000));
+        }
+        logger.warn('Google Drive media stream returned error (cache continuation)', {
+          status: restRes.status,
+          videoId,
+          ownerUserId,
+        });
+        streamHandle.finish('drive_error', restRes.status);
+        res.end();
+        return;
+      }
+
+      if (!restRes.body) {
+        streamHandle.finish('drive_error', 500);
+        res.end();
+        return;
+      }
+
+      // @ts-expect-error - Readable.fromWeb supports Web ReadableStream
+      const restStream = Readable.fromWeb(restRes.body);
+      const restWatch = new Transform({
+        transform(chunk, _enc, cb) {
+          armIdleTimer();
+          streamHandle.addBytes(chunk.length);
+          cb(null, chunk);
+        },
+      });
+      const restJitter = createJitterBuffer({
+        capacityBytes: STREAM_BUFFER_BYTES,
+        prebufferBytes: STREAM_PREBUFFER_BYTES,
+        prebufferMaxWaitMs: STREAM_PREBUFFER_MAX_WAIT_MS,
+        expectedBytes: cachePlan.end - cachedPrefixSize + 1,
+      });
+      await pipeline(restStream, restWatch, restJitter, res);
+      streamHandle.finish('completed', cachePlan.status);
+      return;
+    }
+
     const fetchUpstream = async (forceRefresh: boolean) => {
+      if (firstByteTimer) clearTimeout(firstByteTimer);
+      firstByteTimer = setTimeout(() => abortUpstream('timeout'), DRIVE_FIRST_BYTE_TIMEOUT_MS);
       const token = await getValidDriveAccessToken(ownerUserId, forceRefresh);
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
@@ -136,9 +482,19 @@ export async function streamVideoFromDrive(opts: {
       await driveRes.body?.cancel().catch(() => {});
       driveRes = await fetchUpstream(true);
     }
+    if (firstByteTimer) {
+      clearTimeout(firstByteTimer);
+      firstByteTimer = null;
+    }
+    armIdleTimer();
 
     if (!driveRes.ok && driveRes.status !== 206) {
       await driveRes.body?.cancel().catch(() => {});
+      if (driveRes.status === 429 || driveRes.status >= 500) {
+        const retryAfterHeader = driveRes.headers.get('retry-after');
+        const retryAfterMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : 0;
+        resourceGuard.reportDriveBackoff(Math.max(retryAfterMs || 0, 5000));
+      }
       logger.warn('Google Drive media stream returned error', {
         status: driveRes.status,
         videoId,
@@ -149,8 +505,11 @@ export async function streamVideoFromDrive(opts: {
           error: `Google Drive API (${driveRes.status}): ${driveRes.statusText}`,
         });
       }
+      streamHandle.finish('drive_error', driveRes.status);
       return;
     }
+
+    streamHandle.markFirstByte();
 
     const contentType = driveRes.headers.get('content-type') || videoRow.mime_type || 'video/mp4';
     const contentLength = driveRes.headers.get('content-length');
@@ -181,13 +540,56 @@ export async function streamVideoFromDrive(opts: {
 
     if (!driveRes.body) {
       if (!res.headersSent) res.status(500).end();
+      streamHandle.finish('drive_error', 500);
       return;
     }
 
     // @ts-expect-error - Readable.fromWeb supports Web ReadableStream
     const nodeStream = Readable.fromWeb(driveRes.body);
-    await pipeline(nodeStream, res);
+    // Captura os primeiros MB para o cache de prefixo (só quando o stream começa em 0)
+    const capturePrefix = !rawRange || /^bytes=0-/i.test(rawRange);
+    if (capturePrefix) prefixCapture = { chunks: [], bytes: 0 };
+    // Renova o timeout de inatividade a cada bloco recebido do Drive
+    const idleWatch = new Transform({
+      transform(chunk, _enc, cb) {
+        armIdleTimer();
+        streamHandle.addBytes(chunk.length);
+        if (prefixCapture && prefixCapture.bytes < MEDIA_PREFIX_MAX_BYTES) {
+          const remaining = MEDIA_PREFIX_MAX_BYTES - prefixCapture.bytes;
+          const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+          prefixCapture.chunks.push(Buffer.from(slice));
+          prefixCapture.bytes += slice.length;
+        }
+        cb(null, chunk);
+      },
+    });
+    const jitter = createJitterBuffer({
+      capacityBytes: STREAM_BUFFER_BYTES,
+      prebufferBytes: STREAM_PREBUFFER_BYTES,
+      prebufferMaxWaitMs: STREAM_PREBUFFER_MAX_WAIT_MS,
+      expectedBytes: contentLength ? Number(contentLength) : null,
+    });
+    await pipeline(nodeStream, idleWatch, jitter, res);
+    streamHandle.finish('completed', res.statusCode);
   } catch (err: any) {
+    if (abortReason === 'client') {
+      streamHandle.finish('client_closed', res.statusCode);
+      return;
+    }
+
+    if (abortReason === 'timeout') {
+      logger.warn('Stream do Google Drive encerrado por timeout', {
+        videoId,
+        ownerUserId,
+        stage: res.headersSent ? 'body' : 'headers',
+      });
+      if (!res.headersSent) {
+        res.status(504).json({ error: 'Tempo limite ao aguardar resposta do Google Drive.' });
+      }
+      streamHandle.finish('timeout', res.headersSent ? res.statusCode : 504);
+      return;
+    }
+
     const isClientAbort =
       abortController.signal.aborted ||
       err?.name === 'AbortError' ||
@@ -195,6 +597,7 @@ export async function streamVideoFromDrive(opts: {
       err?.code === 'ECONNRESET';
 
     if (isClientAbort) {
+      streamHandle.finish('client_closed', res.statusCode);
       return;
     }
 
@@ -202,6 +605,7 @@ export async function streamVideoFromDrive(opts: {
       if (!res.headersSent) {
         res.status(err.statusCode).json({ error: err.message, code: err.code });
       }
+      streamHandle.finish('auth_error', err.statusCode);
       return;
     }
 
@@ -213,9 +617,19 @@ export async function streamVideoFromDrive(opts: {
     if (!res.headersSent) {
       res.status(502).json({ error: 'Falha ao transmitir vídeo do Google Drive.' });
     }
+    streamHandle.finish('drive_error', res.headersSent ? res.statusCode : 502);
   } finally {
+    clearTimers();
+    if (prefixCapture && prefixCapture.bytes >= MIN_PREFIX_BYTES) {
+      writeCachedPrefix(
+        ownerUserId,
+        videoId,
+        Buffer.concat(prefixCapture.chunks, prefixCapture.bytes),
+      ).catch(() => {});
+    }
+    streamHandle.finish('unknown', res.statusCode);
     resourceGuard.endStream();
-    req.off('close', onClose);
+    res.off('close', onResClose);
   }
 }
 

@@ -148,6 +148,15 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </span>
         </div>
 
+        {/* Quantidade de versões do mesmo vídeo */}
+        {(video.versionsCount ?? 0) > 1 && (
+          <div className="absolute bottom-2 left-2 z-10 pointer-events-none">
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/80 text-neutral-200 border border-white/10">
+              {video.versionsCount} formatos
+            </span>
+          </div>
+        )}
+
         {/* Top right quick actions: OBS & Favorite */}
         <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
           {onToggleNdiPlaylist && (

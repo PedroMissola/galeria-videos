@@ -39,6 +39,7 @@ export function mapVideo(row: any): DriveVideo {
     resolutionKey: row.resolution_key || undefined,
     formatKey: row.format_key || row.formato_resolucao || undefined,
     isFavorite: row.is_favorite !== undefined ? Boolean(row.is_favorite) : undefined,
+    versionsCount: row.versions_count !== undefined ? Number(row.versions_count) : undefined,
 
     // Pipeline fields
     nomePrincipal: row.nome_principal || undefined,

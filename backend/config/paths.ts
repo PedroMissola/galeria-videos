@@ -17,4 +17,6 @@ export const DATA_DIR = process.env.DATA_DIR
 export const DB_PATH = path.join(DATA_DIR, 'gallery.db');
 export const DB_WAL_PATH = path.join(DATA_DIR, 'gallery.db-wal');
 export const THUMB_CACHE_DIR = path.join(DATA_DIR, 'thumbnails');
+export const MEDIA_CACHE_DIR = path.join(DATA_DIR, 'media-cache');
+export const MEDIA_FASTSTART_DIR = path.join(DATA_DIR, 'media-faststart');
 export const FRONTEND_DIST_DIR = path.join(PROJECT_ROOT, 'dist', 'frontend');

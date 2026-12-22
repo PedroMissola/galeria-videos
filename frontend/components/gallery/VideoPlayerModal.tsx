@@ -393,11 +393,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Similar Videos Strip */}
+        {/* Outros formatos do mesmo vídeo */}
         {(loadingSimilar || similarVideos.length > 0) && (
           <div className="px-4 py-2.5 bg-black border-t border-neutral-900 space-y-2">
             <div className="flex items-center justify-between text-[11px] text-neutral-500">
-              <span className="uppercase tracking-wider font-medium">Vídeos similares</span>
+              <span className="uppercase tracking-wider font-medium">
+                Outros formatos{similarVideos.length > 0 ? ` (${similarVideos.length})` : ''}
+              </span>
               {loadingSimilar && <span>Carregando...</span>}
             </div>
 
@@ -424,6 +426,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       </p>
                       <p className="text-[10px] text-neutral-500 font-mono truncate">
                         {sim.resolutionLabel}
+                        {sim.sizeFormatted ? ` · ${sim.sizeFormatted}` : ''}
                       </p>
                     </div>
                   </button>

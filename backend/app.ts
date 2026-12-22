@@ -23,6 +23,7 @@ import pipelineRouter from './routes/pipeline.js';
 import eventsRouter from './routes/events.js';
 import jobsRouter from './routes/jobs.js';
 import mlCatalogRouter from './routes/mlCatalog.js';
+import internalRouter from './routes/internal.js';
 import { resourceGuard } from './runtime/resourceGuard.js';
 import { logger } from './utils/logger.js';
 
@@ -38,6 +39,9 @@ app.all('/api/auth/*', ipAuthRateLimit, toNodeHandler(auth));
 
 // Parse JSON bodies after Better Auth
 app.use(express.json({ limit: '2mb' }));
+
+// Endpoints internos (só o processo de mídia, com segredo gerado no boot)
+app.use('/internal', internalRouter);
 
 // CSRF Origin/Referer protection on mutating /api requests
 app.use('/api', csrfOriginCheck);

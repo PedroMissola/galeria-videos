@@ -54,6 +54,7 @@ export interface DriveVideo {
   resolutionKey?: string;
   formatKey?: string;
   isFavorite?: boolean;
+  versionsCount?: number;
   durationSeconds: number;
   durationFormatted: string;
   sizeFormatted: string;

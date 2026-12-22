@@ -8,6 +8,13 @@ interface RateRecord {
 
 const MAX_BUCKET_ENTRIES = 2000;
 
+function envLimit(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 class BoundedRateBucket {
   private readonly store = new Map<string, RateRecord>();
 
@@ -53,11 +60,11 @@ class BoundedRateBucket {
   }
 }
 
-const scanBucket = new BoundedRateBucket(60_000, 6);
-const mediaBucket = new BoundedRateBucket(60_000, 600);
-const generalBucket = new BoundedRateBucket(60_000, 180);
-const authBucket = new BoundedRateBucket(60_000, 60);
-const publicLiveBucket = new BoundedRateBucket(60_000, 300);
+const scanBucket = new BoundedRateBucket(60_000, envLimit('SCAN_RATE_LIMIT_PER_MIN', 6));
+const mediaBucket = new BoundedRateBucket(60_000, envLimit('MEDIA_RATE_LIMIT_PER_MIN', 1200));
+const generalBucket = new BoundedRateBucket(60_000, envLimit('GENERAL_RATE_LIMIT_PER_MIN', 300));
+const authBucket = new BoundedRateBucket(60_000, envLimit('AUTH_RATE_LIMIT_PER_MIN', 60));
+const publicLiveBucket = new BoundedRateBucket(60_000, envLimit('LIVE_RATE_LIMIT_PER_MIN', 1200));
 
 setInterval(() => {
   const now = Date.now();
@@ -85,7 +92,9 @@ export function ipAuthRateLimit(req: Request, res: Response, next: NextFunction)
 }
 
 export function ipPublicRateLimit(req: Request, res: Response, next: NextFunction) {
-  const result = publicLiveBucket.check(getClientIp(req));
+  // Bucket por IP + canal: um canal com polling intenso não consome a cota dos outros
+  const channel = typeof req.params?.channel === 'string' ? req.params.channel : '';
+  const result = publicLiveBucket.check(`${getClientIp(req)}:${channel}`);
   if (!result.allowed) {
     res.setHeader('Retry-After', result.retryAfter);
     return res.status(429).json({
